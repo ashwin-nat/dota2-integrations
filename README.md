@@ -100,10 +100,10 @@ The stepper reads `GET /state` on the app, which returns the latest raw payload 
 
 ## Dota 2 Configuration
 
-Create a config file at:
+The app writes this file itself on startup (and replaces older copies of it). To do it by hand, create a config file at:
 
 ```
-<Steam>/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/gamestate_integration_myapp.cfg
+<Steam>/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/gamestate_integration_soundbo.cfg
 ```
 
 Contents:

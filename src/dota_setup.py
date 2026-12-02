@@ -15,6 +15,14 @@ from src import osutil
 logger = logging.getLogger(__name__)
 
 CFG_NAME = "gamestate_integration_soundbo.cfg"
+# Names this cfg has had (the README once said to create `myapp` by hand). Dota posts to every
+# cfg in the folder, so a leftover would duplicate each frame; and since it targets our port it
+# would otherwise pass for another tool's and never be upgraded.
+OLD_CFG_NAMES = (
+    "gamestate_integration_myapp.cfg",
+    "gamestate_integration_rule_forge.cfg",
+    "gamestate_integration_juke.cfg",
+)
 DOTA_CFG = Path("steamapps", "common", "dota 2 beta", "game", "dota", "cfg")
 
 CFG_TEMPLATE = """"soundbo"
@@ -77,11 +85,15 @@ def install_gsi_config(port: int) -> list[Path]:
         try:
             folder.mkdir(exist_ok=True)
             target = folder / CFG_NAME
-            existed = target.exists()
-            if existed:
+            old = [f for f in (folder / n for n in OLD_CFG_NAMES) if f.exists()]
+            existed = target.exists() or bool(old)
+            for f in old:
+                f.unlink()
+                logger.info(f"Replacing old Dota 2 game state config {f.name} with {CFG_NAME}")
+            if target.exists():
                 if target.read_text(encoding="utf-8") == content:
                     continue
-            else:
+            elif not old:
                 ours = re.compile(rf"(127\.0\.0\.1|localhost):{port}(?!\d)")
                 if any(ours.search(f.read_text(encoding="utf-8", errors="replace")) for f in folder.glob("gamestate_integration_*.cfg")):
                     continue
