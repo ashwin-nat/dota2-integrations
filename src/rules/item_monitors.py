@@ -104,8 +104,7 @@ class CooldownStartedMonitor(TargetedStatefulMonitor):
         self._prev_cooldown = cooldown
 
     def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        max_cd = curr.max_cooldown - 1 # Game seems to report max cooldown as 1 higher than actual for some reason
-        return self._prev_cooldown == 0 and cooldown == max_cd
+        return self._prev_cooldown == 0 and _just_used(curr, cooldown)
 
     def clear(self) -> None:
         super().clear()
@@ -252,8 +251,7 @@ class BkbCooldownStartedMonitor(CooldownStartedMonitor):
         # Any jump up to a full cooldown is a new use, including a refresh + reuse
         # landing in one update (cooldown never read as 0). While the window is
         # running this restarts it.
-        max_cd = curr.max_cooldown - 1
-        return self._prev_cooldown is not None and cooldown > self._prev_cooldown and cooldown == max_cd
+        return self._prev_cooldown is not None and cooldown > self._prev_cooldown and _just_used(curr, cooldown)
 
     def evaluate(self, snap: StateSnapshot) -> None:
         items = snap.items
@@ -276,6 +274,17 @@ class BkbCooldownStartedMonitor(CooldownStartedMonitor):
     def clear(self) -> None:
         super().clear()
         self._start_cooldown = 0
+
+
+def _just_used(item: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
+    """Is this cooldown a fresh use: the item's full cooldown, or up to 2 s into it?
+
+    The game usually shows one second less than max_cooldown right after a use. Updates
+    come about once a second, so the first one after a use can also show two seconds
+    less, or (for some items, like Bottle and Meteor Hammer) the full max_cooldown.
+    A cooldown much shorter than that isn't a use (e.g. a penalty for swapping items).
+    """
+    return cooldown > 0 and 0 <= item.max_cooldown - cooldown <= 2
 
 
 def _get_cooldown(item: BaseItem | None) -> int | None:

@@ -1,3 +1,4 @@
+import pytest
 from types import SimpleNamespace
 
 from src.rules import RulesConfig, compile_rules
@@ -294,6 +295,52 @@ def test_invoker_spell_still_fires_when_cast_after_shifting_slots():
     assert _ability_starts(["invoker_tornado"], frames) == {"invoker_tornado": 1}
 
 
+def _invoker_frame(clock, *spells):
+    """Invoker's slots at a game clock time; spells are (name, cooldown, max_cooldown)."""
+    from src.state.abilities import Abilities, Ability
+
+    slots = [("invoker_quas", 0, 0), ("invoker_wex", 0, 0), ("invoker_exort", 0, 0), *spells]
+    return StateSnapshot(None, None, Abilities({
+        f"ability{i}": Ability(f"ability{i}", name, 1, cd == 0, False, True, cd, max_cd, False)
+        for i, (name, cd, max_cd) in enumerate(slots)
+    }), None, None, SimpleNamespace(clock_time=clock))
+
+
+def test_invoker_spell_invoked_and_cast_between_frames_fires():
+    # Alacrity is invoked and cast within one ~1 s gap: it first shows up already on cooldown
+    frames = [
+        _invoker_frame(91, ("invoker_sun_strike", 22, 24), ("invoker_cold_snap", 10, 14)),
+        _invoker_frame(92, ("invoker_alacrity", 15, 16), ("invoker_sun_strike", 21, 24)),
+        _invoker_frame(93, ("invoker_alacrity", 14, 16), ("invoker_sun_strike", 19, 24)),
+    ]
+    assert _ability_starts(["invoker_alacrity"], frames) == {"invoker_alacrity": 1}
+
+
+def test_reinvoking_a_spell_still_on_cooldown_does_not_fire():
+    frames = [
+        _invoker_frame(100, ("invoker_tornado", 0, 0), ("invoker_emp", 0, 0)),
+        _invoker_frame(110, ("invoker_emp", 0, 0), ("invoker_alacrity", 0, 0)),
+        _invoker_frame(111, ("invoker_tornado", 7, 28), ("invoker_emp", 0, 0)),  # cast long ago
+    ]
+    assert _ability_starts(["invoker_tornado"], frames) == {"invoker_tornado": 0}
+
+
+def test_reinvoking_right_after_casting_does_not_fire_twice():
+    frames = [
+        _invoker_frame(200, ("invoker_sun_strike", 0, 0), ("invoker_emp", 0, 0)),
+        _invoker_frame(201, ("invoker_sun_strike", 23, 24), ("invoker_emp", 0, 0)),  # cast
+        _invoker_frame(202, ("invoker_emp", 0, 0), ("invoker_alacrity", 0, 0)),  # evicted
+        _invoker_frame(203, ("invoker_sun_strike", 22, 24), ("invoker_emp", 0, 0)),  # back, same cooldown
+    ]
+    assert _ability_starts(["invoker_sun_strike"], frames) == {"invoker_sun_strike": 1}
+
+
+def test_spell_already_on_cooldown_in_the_first_frame_does_not_fire():
+    # The app was started, or joined, while the spell was cooling down
+    frames = [_invoker_frame(300, ("invoker_alacrity", 15, 16), ("invoker_emp", 0, 0))]
+    assert _ability_starts(["invoker_alacrity"], frames) == {"invoker_alacrity": 0}
+
+
 KEZ_KATANA = [("kez_echo_slash", 0), ("kez_grappling_claw", 0), ("kez_kazurai_katana", 0),
               ("kez_switch_weapons", 0), ("kez_raptor_dance", 0)]
 KEZ_SAI = [("kez_falcon_rush", 0), ("kez_talon_toss", 0), ("kez_shodo_sai", 0),
@@ -567,3 +614,41 @@ def test_parse_hero_reads_permanent_buffs_stack_counts():
     assert parse_hero(base).permanent_buffs == {}
     raw = {**base, "permanent_buffs": {_MUERTA: {"stack_count": 3}, "modifier_item_aghanims_shard": {"stack_count": 0}}}
     assert parse_hero(raw).permanent_buffs == {_MUERTA: 3, "modifier_item_aghanims_shard": 0}
+
+
+def _item_frame(name, cooldown, max_cooldown):
+    """One frame with a single item in slot 0 (no charges)."""
+    from src.state.items import parse_items
+
+    return StateSnapshot(parse_items({"slot0": {
+        "name": name, "purchaser": 0, "item_level": 1, "can_cast": cooldown == 0,
+        "cooldown": cooldown, "max_cooldown": max_cooldown, "passive": False,
+    }}), None, None, None, None, None)
+
+
+def _item_uses(target, frames):
+    compiled, _, arbiter, _ = _setup([
+        {"id": "use", "monitor": {"type": "item", "target": target, "event": "COOLDOWN_STARTED"}, "actions": [_light(1)]},
+    ])
+    for frame in frames:
+        compiled.evaluate_all(frame)
+    return sum(1 for call in arbiter.calls if call[0] == "set")
+
+
+@pytest.mark.parametrize("cooldown", [24, 23, 22])
+def test_item_use_counts_when_the_first_update_is_up_to_two_seconds_late(cooldown):
+    # Right after a use the game shows max_cooldown - 1, but the next update can land a second
+    # later (max - 2), and some items show the full max (Meteor Hammer 24/24)
+    frames = [_item_frame("item_meteor_hammer", 0, 0), _item_frame("item_meteor_hammer", cooldown, 24)]
+    assert _item_uses("item_meteor_hammer", frames) == 1
+
+
+def test_a_short_item_cooldown_that_is_not_a_use_does_not_fire():
+    # e.g. the penalty for moving an item out of the backpack
+    frames = [_item_frame("item_manta", 0, 0), _item_frame("item_manta", 6, 46)]
+    assert _item_uses("item_manta", frames) == 0
+
+
+def test_an_item_that_stays_ready_never_fires():
+    frames = [_item_frame("item_power_treads", 0, 0) for _ in range(5)]
+    assert _item_uses("item_power_treads", frames) == 0
