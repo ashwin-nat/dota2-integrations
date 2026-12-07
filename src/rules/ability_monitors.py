@@ -35,6 +35,7 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         self._slot_id: str | None = None
         self._transformed = False
         self._prev_names: frozenset[str] = frozenset()
+        self._seen_a_frame = False  # nothing fires on the first frame after start or a match change
 
     def evaluate(self, snap: StateSnapshot) -> None:
         abilities = snap.abilities
@@ -55,6 +56,7 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         else:
             self._evaluate_cooldown(ability)
         self._prev_names = names
+        self._seen_a_frame = True
 
     def _handle_transform(self, abilities: Abilities, names: frozenset[str]) -> bool:
         """The target's name is gone from every slot: was it an in-place transform?
@@ -98,11 +100,15 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
 
     def _evaluate_cooldown(self, ability: Ability) -> None:
         cooldown = ability.cooldown
-        if (
-            self._prev_cooldown is not None
-            and self._is_cast(self._prev_cooldown, cooldown)
-            and not self._transformed
-        ):
+        if self._prev_cooldown is None:
+            # The ability just came into a slot (Invoker invoked it). If it shows its full
+            # cooldown, give or take a second, it was invoked and cast between two frames
+            # (~1 s apart), so there was no 0 -> > 0 rise to see: count it as a cast. Less
+            # than that means it was cast earlier and is only being invoked again.
+            # (max_cooldown can be 0, which the range check also rules out.)
+            if self._seen_a_frame and cooldown > 0 and 0 <= ability.max_cooldown - cooldown <= 1:
+                self._fire()
+        elif self._is_cast(self._prev_cooldown, cooldown) and not self._transformed:
             # A rise means a cast. Frames arrive ~1 s apart, so a short cooldown
             # recast the moment it comes up can jump 1 -> 3 without a 0 frame.
             self._end()
@@ -129,6 +135,7 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         self._slot_id = None
         self._transformed = False
         self._prev_names = frozenset()
+        self._seen_a_frame = False
 
 
 class ChargeOfDarknessCooldownStartedMonitor(AbilityCooldownStartedMonitor):
