@@ -652,3 +652,19 @@ def test_a_short_item_cooldown_that_is_not_a_use_does_not_fire():
 def test_an_item_that_stays_ready_never_fires():
     frames = [_item_frame("item_power_treads", 0, 0) for _ in range(5)]
     assert _item_uses("item_power_treads", frames) == 0
+
+
+def test_ability_lookup_matches_a_seasonal_suffix():
+    # Some seasons every ability name gets a suffix (axe_berserkers_call_dc); rules keep the base name.
+    abilities = _slots_snap(("wisp_tether_break_dc", 0), ("wisp_tether_dc", 0),
+                            ("axe_culling_blade_ad", 0)).abilities
+    assert abilities.find("wisp_tether").name == "wisp_tether_dc"
+    assert abilities.find("wisp_tether_break").name == "wisp_tether_break_dc"
+    assert abilities.find("axe_culling_blade").name == "axe_culling_blade_ad"
+    # Only known suffixes: an ability that turns into `<name>_break` in place must not match it.
+    assert _slots_snap(("wisp_tether_break", 0)).abilities.find("wisp_tether") is None
+
+
+def test_ability_monitor_fires_on_a_suffixed_name():
+    frames = [_slots_snap(("axe_berserkers_call_dc", cd)) for cd in (0, 0, 12, 11, 0, 12)]
+    assert _ability_starts(["axe_berserkers_call"], frames) == {"axe_berserkers_call": 2}

@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Generator
 
+# Suffixes Dota adds to ability names in some seasons / modes (`axe_berserkers_call_dc`).
+# Add new ones here when they show up.
+ABILITY_NAME_SUFFIXES = ("_dc", "_ad")
+
 
 @dataclass(frozen=True)
 class Ability:
@@ -44,10 +48,20 @@ class Abilities:
     def find(self, name: str) -> Ability | None:
         """Return the first slot holding the named ability, or None.
 
+        Dota sometimes adds a seasonal or ability draft suffix to some ability
+        names (`axe_berserkers_call_dc`), so `name` plus one of
+        `ABILITY_NAME_SUFFIXES` counts too. Only known suffixes, not any
+        `name_*`: `wisp_tether` must not find `wisp_tether_break`, which some
+        abilities turn into in place while active.
+
         The name index is built on first use, so every monitor evaluating the
         same snapshot shares one pass over the slots.
         """
-        return self._by_name.get(name)
+        # Empty string to first check the exact match
+        for suffix in ("", *ABILITY_NAME_SUFFIXES):
+            if ability := self._by_name.get(name + suffix):
+                return ability
+        return None
 
     def at(self, slot_id: str) -> Ability | None:
         """Return whatever ability sits in the slot, or None if the slot is absent."""
