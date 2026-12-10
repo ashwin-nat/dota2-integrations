@@ -137,6 +137,6 @@ class GameState:
     def _log_abilities_once(self) -> None:
         if self._abilities_logged or not self.abilities:
             return
-        lines = "\n".join(f"  {a.name}" for a in self.abilities)
+        lines = "\n".join(f"  {a.raw_name}" for a in self.abilities)
         logger.info(f"Hero abilities:\n{lines}")
         self._abilities_logged = True

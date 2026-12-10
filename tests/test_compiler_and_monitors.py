@@ -196,7 +196,7 @@ def test_once_fires_again_in_the_next_match():
 def _ability_snap(cooldown):
     from src.state.abilities import Abilities, Ability
 
-    ability = Ability("ability1", "bristleback_quill_spray", 4, cooldown == 0, False, False,
+    ability = Ability("ability1", "bristleback_quill_spray", "bristleback_quill_spray", 4, cooldown == 0, False, False,
                       cooldown, 0, False)
     return StateSnapshot(None, None, Abilities({"ability1": ability}), None, None, None)
 
@@ -222,7 +222,7 @@ def test_charge_of_darkness_fires_once_on_cast_not_on_arrival():
     from src.state.abilities import Abilities, Ability
 
     def frame(cooldown):
-        a = Ability("ability0", "spirit_breaker_charge_of_darkness", 1, cooldown == 0, False, True,
+        a = Ability("ability0", "spirit_breaker_charge_of_darkness", "spirit_breaker_charge_of_darkness", 1, cooldown == 0, False, True,
                     cooldown, 23, False)
         return StateSnapshot(None, None, Abilities({"ability0": a}), None, None, None)
 
@@ -238,7 +238,7 @@ def test_charge_based_ability_fires_when_a_charge_is_spent():
     from src.state.abilities import Abilities, ChargeAbility
 
     def frame(charges):
-        a = ChargeAbility("ability0", "sniper_shrapnel", 4, charges > 0, False, True, 0, 0, False,
+        a = ChargeAbility("ability0", "sniper_shrapnel", "sniper_shrapnel", 4, charges > 0, False, True, 0, 0, False,
                     charges, 3, 0 if charges == 3 else 20)
         return StateSnapshot(None, None, Abilities({"ability0": a}), None, None, None)
 
@@ -248,10 +248,11 @@ def test_charge_based_ability_fires_when_a_charge_is_spent():
 
 def _slots_snap(*slots):
     """One frame of abilities from (name, cooldown) pairs, in slot order."""
-    from src.state.abilities import Abilities, Ability
+    from src.state.abilities import parse_abilities
 
-    return StateSnapshot(None, None, Abilities({
-        f"ability{i}": Ability(f"ability{i}", name, 1, cd == 0, False, True, cd, 0, False)
+    return StateSnapshot(None, None, parse_abilities({
+        f"ability{i}": dict(name=name, level=1, can_cast=cd == 0, passive=False, ability_active=True,
+                            cooldown=cd, max_cooldown=0, ultimate=False)
         for i, (name, cd) in enumerate(slots)
     }), None, None, None)
 
@@ -301,7 +302,7 @@ def _invoker_frame(clock, *spells):
 
     slots = [("invoker_quas", 0, 0), ("invoker_wex", 0, 0), ("invoker_exort", 0, 0), *spells]
     return StateSnapshot(None, None, Abilities({
-        f"ability{i}": Ability(f"ability{i}", name, 1, cd == 0, False, True, cd, max_cd, False)
+        f"ability{i}": Ability(f"ability{i}", name, name, 1, cd == 0, False, True, cd, max_cd, False)
         for i, (name, cd, max_cd) in enumerate(slots)
     }), None, None, SimpleNamespace(clock_time=clock))
 
@@ -658,9 +659,13 @@ def test_ability_lookup_matches_a_seasonal_suffix():
     # Some seasons every ability name gets a suffix (axe_berserkers_call_dc); rules keep the base name.
     abilities = _slots_snap(("wisp_tether_break_dc", 0), ("wisp_tether_dc", 0),
                             ("axe_culling_blade_ad", 0)).abilities
-    assert abilities.find("wisp_tether").name == "wisp_tether_dc"
-    assert abilities.find("wisp_tether_break").name == "wisp_tether_break_dc"
-    assert abilities.find("axe_culling_blade").name == "axe_culling_blade_ad"
+    assert abilities.find("wisp_tether").slot_id == "ability1"
+    assert abilities.find("wisp_tether_break").slot_id == "ability0"
+    assert abilities.find("axe_culling_blade").slot_id == "ability2"
+    # The tag can also sit in the middle of the name.
+    mid = _slots_snap(("largo_dc_catchy_lick", 0), ("foo_adrenaline", 0)).abilities
+    assert mid.find("largo_catchy_lick").slot_id == "ability0"
+    assert mid.find("foo") is None
     # Only known suffixes: an ability that turns into `<name>_break` in place must not match it.
     assert _slots_snap(("wisp_tether_break", 0)).abilities.find("wisp_tether") is None
 

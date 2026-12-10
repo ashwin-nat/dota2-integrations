@@ -1,18 +1,32 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Generator
 
-# Suffixes Dota adds to ability names in some seasons / modes (`axe_berserkers_call_dc`).
-# Add new ones here when they show up.
-ABILITY_NAME_SUFFIXES = ("_dc", "_ad")
+# Dota tags ability names in some seasons / modes, at the end
+# The reason we are stripping the tag, instead of checking for a suffix is because
+# dota is not consistent with the placement of the tag.
+# (`axe_berserkers_call_dc`) or in the middle (`largo_dc_catchy_lick`).
+_ABILITY_NAME_TAGS = [
+    "dc",
+    "ad",
+]
+
+# Matches `_<tag>` only as a whole word, so `_adrenaline` is left alone.
+_TAG = re.compile("_(" + "|".join(_ABILITY_NAME_TAGS) + ")(?=_|$)")
+
+
+def _strip_tag_from_name(name: str) -> str:
+    """The ability name without its tag (see `_ABILITY_NAME_TAGS`)."""
+    return _TAG.sub("", name)
 
 
 @dataclass(frozen=True)
 class Ability:
     slot_id: str
-    name: str
+    name: str  # without the season tag; rules match on this
+    raw_name: str  # as the game sent it, tag included; for debugging
     level: int
     can_cast: bool
     passive: bool
@@ -38,30 +52,13 @@ class ChargeAbility(Ability):
 class Abilities:
     slots: dict[str, Ability]
 
-    @cached_property
-    def _by_name(self) -> dict[str, Ability]:
-        index: dict[str, Ability] = {}
-        for ability in self:
-            index.setdefault(ability.name, ability)
-        return index
-
     def find(self, name: str) -> Ability | None:
         """Return the first slot holding the named ability, or None.
 
-        Dota sometimes adds a seasonal or ability draft suffix to some ability
-        names (`axe_berserkers_call_dc`), so `name` plus one of
-        `ABILITY_NAME_SUFFIXES` counts too. Only known suffixes, not any
-        `name_*`: `wisp_tether` must not find `wisp_tether_break`, which some
-        abilities turn into in place while active.
-
-        The name index is built on first use, so every monitor evaluating the
-        same snapshot shares one pass over the slots.
+        Names are stored without their tag (see `_parse_ability`), so `name` is
+        the plain name: `axe_berserkers_call`, not `axe_berserkers_call_dc`.
         """
-        # Empty string to first check the exact match
-        for suffix in ("", *ABILITY_NAME_SUFFIXES):
-            if ability := self._by_name.get(name + suffix):
-                return ability
-        return None
+        return next((a for a in self if a.name == name), None)
 
     def at(self, slot_id: str) -> Ability | None:
         """Return whatever ability sits in the slot, or None if the slot is absent."""
@@ -74,7 +71,8 @@ class Abilities:
 def _parse_ability(slot_id: str, data: dict) -> Ability:
     common = dict(
         slot_id=slot_id,
-        name=data["name"],
+        name=_strip_tag_from_name(data["name"]),  # rules use the plain name
+        raw_name=data["name"],
         level=data["level"],
         can_cast=data["can_cast"],
         passive=data["passive"],
