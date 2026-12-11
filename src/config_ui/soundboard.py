@@ -17,7 +17,7 @@ import lameenc
 from aiohttp import web
 from pydantic import BaseModel, Field, ValidationError
 
-from src import sharing
+from src import sharing, sound_packs
 from src.config_ui.files import safe_filename
 from src.media import LOCAL_MEDIA_DIR, media_dir, media_ref, resolve
 from src.rules.config import RulesConfig, drop_sound, sound_refs
@@ -220,6 +220,7 @@ def setup_soundboard(
             dest.write_bytes(mp3)
             clips[i] = clip.model_copy(update={"file": media_ref(dest)})
             retarget_rules(clip.file, media_ref(dest))
+            sound_packs.files_renamed({clip.file: media_ref(dest)}, keep_old=False)
             old.unlink()
             changed = True
             logger.info(f"Converted soundboard clip {clip.file} -> {dest}")
@@ -294,6 +295,7 @@ def setup_soundboard(
             updated.file = media_ref(dest)
             renamed = {"from": clip.file, "to": updated.file}
             rules_changed = retarget_rules(clip.file, updated.file)
+            sound_packs.files_renamed({clip.file: updated.file}, keep_old=bool(sharing.shared_folder()))
         _save([updated if c.id == clip.id else c for c in clips])
         return web.json_response({"ok": True, "clip": updated.model_dump(), "renamed": renamed, "rules_changed": rules_changed})
 

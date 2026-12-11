@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 RULES_PATH = Path("rules.json")
 
-from src import dota_setup, osutil, packs, sharing, translate, tray
+from src import dota_setup, osutil, packs, sharing, sound_packs, translate, tray
 from src.config_ui import setup_config_ui
 from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
 from src.lighting import load_lighting_controller
@@ -61,6 +61,9 @@ async def main(
     asyncio.get_event_loop().set_exception_handler(_exception_handler)
 
     sharing.load()
+    sound_packs.load()
+    if (friends := sharing.friend_packs()) is not None:
+        sound_packs.set_friends(friends)
     try:
         # A missing sound only logs: Google Drive may not have mounted yet, or a friend's file is gone
         rules_config = RulesConfig.load(RULES_PATH, allow_missing_sounds=True)
@@ -87,6 +90,7 @@ async def main(
     arbiter = LightingArbiter(lighting)
     sound_executor = SoundExecutor(sound, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
+    sound_executor.set_muted(sound_packs.muted_files())
     executors: list[ActionExecutor] = [LightExecutor(arbiter), sound_executor, WebhookExecutor()]
     executor_by_type = {e.action_type: e for e in executors}
     bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
@@ -110,8 +114,12 @@ async def main(
         # The lighting driver is built once at startup
         return config.lighting != rules_config.lighting
 
+    def apply_packs() -> None:
+        sound_executor.set_muted(sound_packs.muted_files())
+
     async def watch_friends() -> None:
-        """Switch to the shared folder once it appears (Drive mounted late)."""
+        """Switch to the shared folder once it appears (Drive mounted late), and pick up friends' sound packs."""
+        seen: tuple | None = None
         while True:
             await asyncio.sleep(5)
             if await asyncio.to_thread(sharing.reconnect):
@@ -121,6 +129,16 @@ async def main(
                 except Exception as e:
                     logger.warning(f"Could not reload rules: {e}")
                 asyncio.get_running_loop().run_in_executor(None, sharing.warm_cache)
+            try:
+                signature = await asyncio.to_thread(sharing.people_signature)
+                if signature != seen:
+                    friends = await asyncio.to_thread(sharing.friend_packs)
+                    seen = signature
+                    if friends is not None and sound_packs.set_friends(friends):
+                        apply_packs()
+            except Exception as e:
+                # Ending this task would shut the app down
+                logger.warning(f"Could not read friends' sound packs: {e}")
 
     async def publish_library() -> None:
         """Keep the shared folder's library .zip current, for friends who only have its link."""
@@ -186,7 +204,7 @@ async def main(
         asyncio.create_task(
             serve(
                 queue,
-                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, shutdown=stop.set, recording=recorder is not None),
+                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, shutdown=stop.set, recording=recorder is not None, on_packs_change=apply_packs),
                 on_started=_open_editor,
                 recorder=recorder,
                 state=state,

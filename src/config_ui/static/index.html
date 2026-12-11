@@ -26,6 +26,12 @@
         <input type="range" id="master-volume" min="0" max="100">
         <output id="master-volume-out"></output>
       </label>
+      <div id="packs-menu" class="chat-menu" hidden>
+        <button id="packs-btn" class="btn btn-sm" aria-haspopup="true" aria-expanded="false" title="Switch sound packs on or off, just for you">
+          <span class="chat-label">Packs</span> <strong id="packs-summary"></strong> ▾
+        </button>
+        <div id="packs-pop" class="chat-pop" role="dialog" aria-label="Sound packs" hidden></div>
+      </div>
       <div id="chattiness" class="chat-menu">
         <button id="chattiness-btn" class="btn btn-sm" aria-haspopup="true" aria-expanded="false" title="How much the soundboard is thinned out when it gets busy">
           <span class="chat-label">Chattiness</span> <strong id="chattiness-name"></strong> ▾
@@ -75,6 +81,7 @@
       <button data-tab="buffs"><span class="tab-ico">✚</span>Permanent buffs</button>
       <button data-tab="sounds"><span class="tab-ico">♪</span>Sounds</button>
       <button data-tab="soundboard"><span class="tab-ico">▦</span>Soundboard</button>
+      <button data-tab="packs"><span class="tab-ico">❖</span>Sound packs</button>
       <button data-tab="friends"><span class="tab-ico">☍</span>Friends</button>
     </nav>
 

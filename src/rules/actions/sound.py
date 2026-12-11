@@ -10,7 +10,7 @@ from src.media import resolve
 from src.rules.actions.base import ActionBinding, ActionExecutor, describe
 from src.rules.actions.drop_filter import DropFilter
 from src.rules.bus import Event, EventType
-from src.rules.config import ActionType, PlaySoundAction
+from src.rules.config import ActionType, PlaySoundAction, SoundClip
 from src.sound import SoundManager
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,14 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         self._queue: asyncio.Queue[tuple[ActionBinding[PlaySoundAction], Event]] = asyncio.Queue()
         self._filter_settings = (0.0, 0.0)
         self._filter = DropFilter(*self._filter_settings)
+        self._muted: frozenset[str] = frozenset()
+
+    def set_muted(self, files: frozenset[str]) -> None:
+        """Sound files not to play: the ones in sound packs that are switched off."""
+        self._muted = files
+
+    def _audible(self, action: PlaySoundAction) -> list[SoundClip]:
+        return [c for c in action.clips if c.file not in self._muted]
 
     def configure_filter(self, drop_ratio: float, min_interval: float) -> None:
         """Set the soundboard chattiness. Learned state restarts only when the numbers change."""
@@ -40,6 +48,10 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         if event.type is not EventType.STARTED or event.initial:
             return  # an initial event is a state already true on first look, not something that just happened
         for binding in self._bindings.get(event.key, []):
+            if self._muted and not self._audible(binding.action):
+                # Before the queue, so silent sounds don't count as a burst or as chattiness
+                logger.info(f"{describe(binding, event)} -> {binding.action.type} skipped (sound pack off)")
+                continue
             self._queue.put_nowait((binding, event))
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
@@ -86,7 +98,12 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
                     logger.exception(f"Sound failed for rule {binding.rule_id!r}")
 
     async def _play(self, action: PlaySoundAction) -> None:
-        clip = random.choices(action.clips, weights=[c.probability for c in action.clips])[0]
+        clips = self._audible(action)
+        if not clips:
+            return  # its pack was switched off while it was queued
+        weights = [c.probability for c in clips]
+        # With only never-picked (0%) variants left, they share the odds
+        clip = random.choices(clips, weights=weights if any(weights) else None)[0]
         path = resolve(clip.file)
         if not path.is_file():
             logger.warning(f"Sound file not found, skipping: {path}")

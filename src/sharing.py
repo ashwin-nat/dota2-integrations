@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from src import osutil, shortcuts
+from src import osutil, shortcuts, sound_packs
 from src.media import LOCAL_MEDIA_DIR, media_dir, media_ref, set_media_dir, unique_path
 from src.rules.config import ActionType, RulesConfig, sound_refs
 
@@ -200,6 +200,7 @@ def _rewrite_refs(renamed: dict[str, str]) -> None:
             if clip.get("file") in renamed:
                 clip["file"] = renamed[clip["file"]]
         _write_atomic(SOUNDBOARD_PATH, json.dumps(board, indent=4, ensure_ascii=False))
+    sound_packs.files_renamed(renamed, keep_old=False)
     logger.info(f"Renamed {len(renamed)} sound(s) that clashed with a different file of the same name: {renamed}")
 
 
@@ -298,6 +299,7 @@ def publish() -> None:
         "platform": osutil.platform_name(),
         "rules": [r for r in rules if r["actions"]],
         "soundboard": clips,
+        "packs": sound_packs.published(),
     }
     (folder / PEOPLE_DIR).mkdir(parents=True, exist_ok=True)
     _write_atomic(_person_path(folder, _settings.name), json.dumps(data, indent=2, ensure_ascii=False))
@@ -324,6 +326,34 @@ def publish_safely() -> None:
         publish()
     except (OSError, ValueError) as e:
         logger.warning(f"Could not publish to the shared folder: {e}")
+
+
+def friend_packs() -> dict[str, list[sound_packs.SoundPack] | None] | None:
+    """Each friend's sound packs; None for a friend whose file can't be read right now,
+    and None altogether when the shared folder isn't there."""
+    folder = shared_folder()
+    if not folder:
+        return {}
+    if not (folder / PEOPLE_DIR).is_dir():
+        return None
+    out: dict[str, list[sound_packs.SoundPack] | None] = {}
+    for path in (folder / PEOPLE_DIR).glob("*.json"):
+        if path.stem == _settings.name:
+            continue
+        data = _read_person(path)
+        if data is not None and data.get("device") == _settings.device:
+            continue
+        out[path.stem] = None if data is None else sound_packs.parse_published(data.get("packs"))
+    return out
+
+
+def people_signature() -> tuple:
+    """Changes whenever someone's file in the shared folder does, so it is only read again then."""
+    folder = shared_folder()
+    try:
+        return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in (folder / PEOPLE_DIR).glob("*.json"))) if folder else ()
+    except OSError:
+        return ("unavailable",)
 
 
 def friends() -> list[dict]:

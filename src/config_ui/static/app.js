@@ -85,6 +85,8 @@ const S = {
   ruleKind: "",       // All rules filters: "" | item | ability | game | reminder
   ruleAction: "",     // "" | play_sound | light | webhook | missing
   listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
+  packs: [],          // sound packs, yours and friends' merged (saved immediately, see src/sound_packs.py)
+  packOpen: null,     // Sound packs tab: key of the pack being viewed
   onlyDiff: true,     // Friends tab: hide rules identical to yours
   sharing: null,      // /api/sharing: folder, name, friends' rules and clips
   join: null,         // joining a shared folder from its link: { link, name, status }
@@ -96,6 +98,7 @@ const lookup = { items: new Map(), abilities: new Map() };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const ICONS = {
+  pencil: "M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z",
   trash: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 5v6m4-6v6",
   save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
   sound: "M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
@@ -158,6 +161,7 @@ async function loadAll() {
   S.saved = JSON.stringify(config);
   renderTopbar();
   render();
+  loadPacks().then(render);
   loadSharing().then(render);
   // The catalog may need a first-time download, so don't block on it.
   api("/api/catalog").then((cat) => {
@@ -617,7 +621,7 @@ function setChatPopover(open) {
   $("#chattiness-btn").setAttribute("aria-expanded", String(open));
 }
 
-$("#chattiness-btn").addEventListener("click", (e) => { e.stopPropagation(); setChatPopover($("#chattiness-pop").hidden); });
+$("#chattiness-btn").addEventListener("click", (e) => { e.stopPropagation(); setPacksPopover(false); setChatPopover($("#chattiness-pop").hidden); });
 $("#chattiness-pop").addEventListener("click", (e) => e.stopPropagation());
 // Styled tooltip for any element with data-tip (and optional data-tip-title)
 const tipEl = h("div", { class: "tip", role: "tooltip", hidden: true });
@@ -633,8 +637,8 @@ document.addEventListener("mouseover", (e) => {
   tipEl.style.left = `${left}px`;
   tipEl.style.top = `${top}px`;
 });
-document.addEventListener("click", () => setChatPopover(false));
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") setChatPopover(false); });
+document.addEventListener("click", () => { setChatPopover(false); setPacksPopover(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { setChatPopover(false); setPacksPopover(false); } });
 
 const onChatCustomInput = () => {
   const ratio = Math.min(100, Math.max(0, Number($("#chat-ratio").value) || 0)) / 100;
@@ -674,8 +678,225 @@ $("#tabs").addEventListener("click", (e) => {
   S.tab = btn.dataset.tab;
   render();
   // Pick up whatever friends synced since last look
-  if (["friends", "soundboard", "rules"].includes(S.tab)) Promise.all([loadSharing(), refreshClips()]).then(render);
+  if (["friends", "soundboard", "rules"].includes(S.tab)) Promise.all([loadSharing(), refreshClips(), loadPacks()]).then(render);
+  if (S.tab === "packs") { S.packOpen = null; render(); Promise.all([loadPacks(), refreshClips()]).then(render); }
 });
+
+// ---- Sound packs ----
+// Named lists of sounds that can be switched off, only for you. Saved at once, not through Save.
+
+const packsOf = new Map(); // sound file -> the packs it is in
+
+function setPacks(packs) {
+  S.packs = packs;
+  packsOf.clear();
+  for (const p of packs) for (const s of p.sounds) packsOf.set(s.file, [...(packsOf.get(s.file) || []), p]);
+  renderPacksMenu();
+}
+async function loadPacks() {
+  try { setPacks((await api("/api/sound-packs")).packs); } catch { /* an older app still running: no packs */ }
+}
+const packCall = async (method, path, body) => setPacks((await api(`/api/sound-packs${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).packs);
+
+const packLabel = (p) => `${p.emoji || "❖"} ${p.name}`;
+// Names of the switched-off packs a sound is in
+const packsOff = (file) => (packsOf.get(file) || []).filter((p) => !p.on).map((p) => p.name);
+const packsOfRule = (r) => [...new Set(soundClips(r).flatMap((c) => packsOf.get(c.file) || []))];
+const packRules = (p) => S.config.rules.filter((r) => packsOfRule(r).includes(p));
+const mySounds = (p) => p.sounds.filter((s) => s.mine).map((s) => s.file);
+
+function packSwitch(p) {
+  return h("label", { class: "toggle", title: p.on ? `Switch off ${p.name}, just for you` : `Switch on ${p.name}`, onclick: (e) => e.stopPropagation() },
+    h("input", { type: "checkbox", checked: p.on, "aria-label": `${p.name} on or off`, onchange: async (e) => {
+      const on = e.target.checked;
+      try { await packCall("PUT", "/switch", { key: p.key, on }); } catch (err) { toast(`Couldn't switch ${p.name}: ${err.message}`, "err"); await loadPacks(); }
+      render();
+    } }),
+    h("span", { class: "toggle-track" }));
+}
+
+function renderPacksMenu() {
+  $("#packs-menu").hidden = !S.packs.length;
+  const off = S.packs.filter((p) => !p.on).length;
+  $("#packs-summary").textContent = off ? `${off} off` : "All on";
+  $("#packs-pop").replaceChildren(
+    h("div", { class: "chat-options" }, S.packs.map((p) => h("div", { class: "pack-line" }, h("span", {}, packLabel(p)), packSwitch(p)))),
+    h("p", { class: "hint" }, "Only changes what plays for you."),
+    h("button", { class: "linkish", onclick: () => { setPacksPopover(false); S.tab = "packs"; S.packOpen = null; render(); } }, "Manage packs"));
+}
+function setPacksPopover(open) {
+  $("#packs-pop").hidden = !open;
+  $("#packs-btn").setAttribute("aria-expanded", String(open));
+}
+$("#packs-btn").addEventListener("click", (e) => { e.stopPropagation(); setChatPopover(false); setPacksPopover($("#packs-pop").hidden); });
+$("#packs-pop").addEventListener("click", (e) => e.stopPropagation());
+
+function renderPacks() {
+  const open = S.packs.find((p) => p.key === S.packOpen);
+  if (open) return renderPack(open);
+  const card = (p) => h("div", { class: `pack-card ${p.on ? "" : "off"}`, role: "button", tabindex: "0",
+    onclick: () => { S.packOpen = p.key; render(); $("#board").scrollTop = 0; },
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.currentTarget.click(); } } },
+  h("span", { class: "pack-emoji" }, p.emoji || "❖"),
+  h("span", { class: "pack-text" }, h("div", { class: "t" }, p.name),
+    h("div", { class: "s" }, `${plural(p.sounds.length, "sound")} · ${plural(packRules(p).length, "rule")}${S.sharing?.enabled ? ` · by ${packPeople(p)}` : ""}`)),
+  packSwitch(p));
+  return [
+    h("div", { class: "board-head" }, h("h1", {}, "Sound packs"),
+      h("button", { class: "btn btn-gold btn-sm", onclick: () => openPackEditor() }, icon("plus"), "New pack")),
+    h("p", { class: "hint" }, "Group sounds that belong together, then switch a whole pack on or off.",
+      S.sharing?.enabled ? " Friends see the packs you make; switching one only affects you." : ""),
+    S.packs.length ? h("div", { class: "pack-grid" }, S.packs.map(card))
+      : h("p", { class: "hint sb-empty" }, "No packs yet. Make one and pick the sounds that go in it."),
+  ];
+}
+
+const packPeople = (p) => [...new Set(p.people)].map((n) => (p.mine && n === S.sharing?.name ? "you" : n)).join(", ");
+
+function renderPack(p) {
+  const rules = packRules(p);
+  const uses = (file) => rules.filter((r) => soundClips(r).some((c) => c.file === file)).length;
+  return [
+    h("div", { class: "board-head pack-head" },
+      h("button", { class: "btn btn-sm btn-ghost", onclick: () => { S.packOpen = null; render(); } }, "‹ All packs"),
+      h("h1", {}, packLabel(p)), packSwitch(p),
+      h("button", { class: "btn btn-sm", onclick: () => openPackEditor(p) }, icon("pencil"), p.mine ? "Edit" : "Add sounds")),
+    p.on ? null : h("p", { class: "insp-warn pack-note" }, "Switched off: these sounds don't play in your games. Soundboard clicks and previews still do."),
+    h("div", { class: "section-title" }, "Sounds", h("span", { class: "count" }, p.sounds.length)),
+    p.sounds.length ? h("div", { class: "sound-list" }, p.sounds.map((s) => h("div", { class: "sound-row" },
+      hasMedia(s.file) ? playButton(s.file) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
+      h("span", { class: "n", title: fileName(s.file) }, fileName(s.file)),
+      h("span", { class: "u" }, [S.sharing?.enabled ? (s.mine ? "you" : s.by.join(", ")) : "", uses(s.file) ? `used ×${uses(s.file)}` : "unused"].filter(Boolean).join(" · ")))))
+      : h("p", { class: "hint" }, "No sounds in this pack yet."),
+    h("div", { class: "section-title" }, "Your rules that play them", h("span", { class: "count" }, rules.length)),
+    ...(rules.length ? ruleGroups(`pack:${p.key}`, sortRules(rules, "name"), "hero", "name", ruleRow)
+      : [h("p", { class: "hint" }, "None of your rules play these sounds.")]),
+  ];
+}
+
+// Make a pack, or choose which sounds you have in one. Friends' sounds are ticked and locked: only they can remove them.
+function openPackEditor(p) {
+  const theirs = new Map((p?.sounds || []).filter((s) => !s.mine).map((s) => [s.file, s.by]));
+  const picked = new Set(p ? mySounds(p) : []);
+  const used = new Set(S.config.rules.flatMap((r) => soundClips(r).map((c) => c.file)));
+  const files = [...new Set([...S.media.map((m) => m.file), ...picked, ...theirs.keys()])].sort((a, b) => fileName(a).localeCompare(fileName(b)));
+  const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+
+  const name = h("input", { type: "text", maxlength: 32, placeholder: "Metal", value: p?.name || "", "aria-label": "Pack name", disabled: p && !p.mine });
+  const emoji = h("input", { type: "text", class: "sb-emoji-input", maxlength: 16, placeholder: "❖", value: p?.emoji || "", "aria-label": "Emoji" });
+  const emojiSlot = h("div");
+  const pickEmoji = h("button", { type: "button", class: "btn btn-sm", onclick: () => emojiSlot.replaceChildren(...(emojiSlot.firstChild ? [] : [emojiBrowser((e) => { emoji.value = e; emojiSlot.replaceChildren(); })])) }, "Pick emoji");
+  const search = h("input", { type: "search", placeholder: "Search sounds…", "aria-label": "Search sounds" });
+  const show = h("select", { "aria-label": "Which sounds to show" }, [["", "All sounds"], ["in", "In this pack"], ["none", "Not in any pack"], ["used", "Used by a rule"]].map(([v, t]) => h("option", { value: v }, t)));
+  const count = h("span", { class: "hint" });
+  const list = h("div", { class: "pack-picks" });
+  const updateCount = () => { count.textContent = `${plural(picked.size, "sound")} chosen${theirs.size ? `, plus ${theirs.size} from friends` : ""}`; };
+  const fill = () => {
+    const q = search.value.trim().toLowerCase();
+    const shown = files.filter((f) => (!q || fileName(f).toLowerCase().includes(q))
+      && (show.value === "in" ? picked.has(f) || theirs.has(f) : show.value === "none" ? !packsOf.has(f) : show.value === "used" ? used.has(f) : true));
+    list.replaceChildren(...(shown.length ? shown.map((f) => {
+      const locked = theirs.has(f);
+      return h("div", { class: "pack-pick" },
+        hasMedia(f) ? playButton(f) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
+        h("label", {}, h("input", { type: "checkbox", checked: locked || picked.has(f), disabled: locked,
+          onchange: (e) => { if (e.target.checked) picked.add(f); else picked.delete(f); updateCount(); } }),
+        h("span", { class: "n", title: fileName(f) }, fileName(f)),
+        h("span", { class: "u" }, locked ? `added by ${theirs.get(f).join(", ")}` : (packsOf.get(f) || []).filter((x) => x.key !== p?.key).map((x) => x.name).join(", "))));
+    }) : [h("p", { class: "hint" }, "No sounds match.")]));
+  };
+  search.addEventListener("input", fill);
+  show.addEventListener("change", fill);
+
+  const saveIt = async () => {
+    const title = name.value.trim();
+    if (!title) { name.focus(); toast("Give the pack a name.", "err"); return; }
+    if (p && !p.mine && !picked.size) { close(); return; } // looked at a friend's pack, added nothing
+    try {
+      await packCall("PUT", "", { name: title, emoji: emoji.value.trim(), files: [...picked], old_key: p?.mine ? p.key : null });
+      const key = title.split(/\s+/).join(" ").toLowerCase();
+      if (S.tab === "packs") S.packOpen = S.packs.some((x) => x.key === key) ? key : null;
+      close();
+      toast(`Saved ${title}`, "ok");
+      render();
+    } catch (e) { toast(`Couldn't save the pack: ${e.message}`, "err"); }
+  };
+  const deleteIt = async () => {
+    const left = theirs.size;
+    if (!confirm(`Delete ${p.name}?\n\n${left ? `Your sounds leave the pack; your friends' ${left} stay in it.` : "Its sounds and rules stay."}`)) return;
+    try {
+      await packCall("DELETE", "", { key: p.key });
+      close();
+      toast(`Deleted ${p.name}`, "ok");
+      render();
+    } catch (e) { toast(`Couldn't delete the pack: ${e.message}`, "err"); }
+  };
+
+  const backdrop = h("div", { class: "modal-backdrop", onmousedown: (e) => { if (e.target === backdrop) close(); } },
+    h("div", { class: "modal pack-editor", role: "dialog", "aria-modal": "true", "aria-label": p ? `Edit ${p.name}` : "New pack" },
+      h("div", { class: "modal-head" }, h("h2", {}, p ? (p.mine ? "Edit pack" : `Add to ${p.name}`) : "New pack"), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
+      h("div", { class: "sb-fields" },
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "Name"), name),
+        h("div", { class: "field" }, h("span", { class: "lbl" }, "Emoji"), emoji, pickEmoji), emojiSlot,
+        h("div", { class: "pack-filter" }, search, show), list),
+      h("div", { class: "modal-foot" },
+        p?.mine ? h("button", { class: "btn btn-ghost btn-danger", onclick: deleteIt }, "Delete") : null,
+        count, h("span", { style: { flex: 1 } }),
+        h("button", { class: "btn btn-ghost", onclick: close }, "Cancel"),
+        h("button", { class: "btn btn-gold", onclick: saveIt }, icon("save"), "Save"))));
+  document.body.append(backdrop);
+  document.addEventListener("keydown", onKey);
+  updateCount();
+  fill();
+  if (!p) name.focus();
+}
+
+// The Packs row when adding or editing a sound. save(file) applies the choices once the sound exists.
+function clipPackField(file) {
+  const inPack = (p) => p.sounds.find((s) => s.file === file);
+  const chosen = new Set(S.packs.filter((p) => inPack(p)?.mine).map((p) => p.key));
+  const before = new Set(chosen);
+  const fresh = []; // names of packs to create
+  const row = h("div", { class: "pack-chips" });
+  const newName = h("input", { type: "text", maxlength: 32, placeholder: "New pack…", "aria-label": "New pack name", class: "pack-new" });
+  const addNew = () => {
+    const name = newName.value.trim().split(/\s+/).join(" ");
+    const key = name.toLowerCase();
+    if (!name) return;
+    newName.value = "";
+    if (S.packs.some((p) => p.key === key)) chosen.add(key);
+    else if (!fresh.some((n) => n.toLowerCase() === key)) fresh.push(name);
+    fill();
+  };
+  newName.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addNew(); } });
+  newName.addEventListener("change", addNew);
+  const fill = () => row.replaceChildren(
+    ...S.packs.map((p) => {
+      const friendOnly = inPack(p) && !inPack(p).mine;
+      const on = chosen.has(p.key) || friendOnly;
+      return h("button", { type: "button", class: `chip pack-chip ${on ? "on" : ""}`, "aria-pressed": String(!!on), disabled: friendOnly, title: friendOnly ? `Added by ${inPack(p).by.join(", ")}` : null,
+        onclick: () => { if (chosen.has(p.key)) chosen.delete(p.key); else chosen.add(p.key); fill(); } }, packLabel(p));
+    }),
+    ...fresh.map((n) => h("button", { type: "button", class: "chip pack-chip on", title: "New pack; click to remove", onclick: () => { fresh.splice(fresh.indexOf(n), 1); fill(); } }, `❖ ${n}`)),
+    newName);
+  fill();
+  return {
+    el: h("div", { class: "field" }, h("span", { class: "lbl" }, "Packs"), row),
+    async save(saved) {
+      addNew();
+      if (saved !== file) await loadPacks(); // a rename also renamed it in its packs
+      for (const key of new Set([...before, ...chosen])) {
+        const p = S.packs.find((x) => x.key === key);
+        if (!p || (before.has(key) === chosen.has(key) && saved === file)) continue;
+        const files = mySounds(p).filter((f) => f !== saved && (f !== file || chosen.has(key)));
+        if (chosen.has(key)) files.push(saved);
+        await packCall("PUT", "", { name: p.name, emoji: p.emoji, files, old_key: p.mine ? key : null });
+      }
+      for (const n of fresh) await packCall("PUT", "", { name: n, emoji: "", files: [saved], old_key: null });
+    },
+  };
+}
 
 // ---- Board ----
 
@@ -684,9 +905,9 @@ function render() {
   const board = $("#board");
   const scroll = board.scrollTop;
   // The soundboard and Friends tabs don't use the inspector, so they get its width too
-  $(".layout").classList.toggle("no-inspector", S.tab === "soundboard" || S.tab === "friends");
+  $(".layout").classList.toggle("no-inspector", ["soundboard", "friends", "packs"].includes(S.tab));
   board.dataset.tab = S.tab; // lets a tab tune its own text size
-  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, friends: renderFriends }[S.tab])()].flat().filter(Boolean));
+  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, packs: renderPacks, friends: renderFriends }[S.tab])()].flat().filter(Boolean));
   board.scrollTop = scroll;
   renderInspector();
 }
@@ -715,7 +936,7 @@ const RULE_KINDS = [["", "All triggers"], ["item", "Items"], ["ability", "Abilit
 const RULE_ACTIONS = [["", "Any action"], ["play_sound", "Plays a sound"], ["light", "Sets a light"], ["webhook", "Calls a webhook"], ["missing", "Missing sound file"]];
 const RULE_SORTS = [["default", "File order"], ["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["actions", "Most actions"]];
 const FRIEND_SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["new", "New to you first"], ["name", "Name A–Z"]];
-const RULE_GROUPS = [["hero", "By hero & type"], ["type", "By type"], ["none", "No groups"]];
+const RULE_GROUPS = [["hero", "By hero & type"], ["type", "By type"], ["pack", "By sound pack"], ["none", "No groups"]];
 
 const ruleKind = (m) => (["item", "blink", "midas"].includes(m.type) ? "item" : m.type === "ability" ? "ability" : m.type === "hero_buff" ? "buff" : isReminder(m) ? "reminder" : "game");
 
@@ -727,7 +948,7 @@ function visibleRules() {
     if (S.ruleAction && S.ruleAction !== "missing" && !r.actions.some((a) => a.type === S.ruleAction)) return false;
     if (!q) return true;
     const d = describeTrigger(r.monitor);
-    const text = [r.id, d.title, d.sub, ...r.actions.flatMap((a) => (a.type === "play_sound" ? a.clips.map((c) => fileName(c.file)) : a.type === "webhook" ? a.endpoints.map((e) => e.url) : []))];
+    const text = [r.id, d.title, d.sub, ...packsOfRule(r).map((p) => p.name), ...r.actions.flatMap((a) => (a.type === "play_sound" ? a.clips.map((c) => fileName(c.file)) : a.type === "webhook" ? a.endpoints.map((e) => e.url) : []))];
     return text.some((t) => t && t.toLowerCase().includes(q));
   });
   return sortRules(rules, S.listPrefs.ruleSort);
@@ -757,6 +978,7 @@ const KIND_GROUPS = { item: ["Items", 0], game: ["Game events", 1], buff: ["Perm
 // non-hero groups come first (they'd be lost below 100 heroes), then heroes A–Z.
 function groupRules(rules, mode, sort) {
   if (mode === "none") return [{ key: "all", rules }];
+  if (mode === "pack") return groupByPack(rules, sort);
   const groups = new Map();
   for (const r of rules) {
     const kind = ruleKind(r.monitor);
@@ -768,6 +990,23 @@ function groupRules(rules, mode, sort) {
   }
   const list = [...groups.values()];
   return ["newest", "oldest", "new"].includes(sort) ? list : list.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+}
+
+// A rule with sounds from two packs is listed under both
+function groupByPack(rules, sort) {
+  const groups = new Map();
+  const rest = [];
+  for (const r of rules) {
+    const packs = packsOfRule(r);
+    if (!packs.length) rest.push(r);
+    for (const p of packs) {
+      if (!groups.has(p.key)) groups.set(p.key, { key: `pack:${p.key}`, name: packLabel(p), sortName: p.name, rules: [] });
+      groups.get(p.key).rules.push(r);
+    }
+  }
+  const list = [...groups.values()];
+  if (!["newest", "oldest", "new"].includes(sort)) list.sort((a, b) => a.sortName.localeCompare(b.sortName));
+  return rest.length ? [...list, { key: "pack:", name: "Not in a pack", rules: rest }] : list;
 }
 
 const closedGroups = new Set(); // groups the user folded, so a re-render doesn't unfold them
@@ -826,7 +1065,8 @@ function ruleToolbar() {
 // One chip per sound; a rule with several shows each one's odds
 const soundChips = (a) => a.clips.map((c) => {
   const ok = hasMedia(c.file);
-  return h("span", { class: `chip ${a.enabled === false ? "off" : ""} ${ok ? "" : "missing"}`, title: c.file },
+  const off = packsOff(c.file);
+  return h("span", { class: `chip ${a.enabled === false ? "off" : ""} ${ok ? "" : "missing"} ${off.length ? "muted" : ""}`, title: off.length ? `Not playing: ${off.join(" and ")} ${off.length === 1 ? "is" : "are"} switched off` : c.file },
     ok ? playButton(c.file, () => c.volume) : "♪ ", a.clips.length > 1 ? `${fileName(c.file)} · ${c.probability}%` : `${fileName(c.file)} · ${c.volume}%`);
 });
 
@@ -1064,7 +1304,7 @@ function renderSounds() {
     h("div", { class: "sound-list" }, S.media.map((m) => h("div", { class: "sound-row" },
       playButton(m.file),
       h("span", { class: "n", title: mediaLabel(m) }, mediaLabel(m)),
-      h("span", { class: "u" }, usage.get(m.file) ? `used ×${usage.get(m.file)}` : "unused")))),
+      h("span", { class: "u" }, [...(packsOf.get(m.file) || []).map((p) => p.name), usage.get(m.file) ? `used ×${usage.get(m.file)}` : "unused"].join(" · "))))),
   ];
 }
 
@@ -1314,6 +1554,7 @@ function openClipEditor({ clip, file } = {}) {
   } }, "More…");
   const picks = h("div", { class: "sb-picks" }, EMOJI_PICKS.map((e) => h("button", { type: "button", onclick: () => { emoji.value = e; } }, e)), moreEmoji);
 
+  const packField = clipPackField(clip?.file);
   const source = h("div", { class: "sb-source" });
   const submit = h("button", { class: "btn btn-gold", disabled: !clip, onclick: onSubmit }, clip ? "Save" : "Add to soundboard");
   const playBtn = h("button", { class: "play", title: "Preview (Space)", "aria-label": "Preview selection", onclick: () => (preview ? stopPreview() : startPreview()) }, "▶");
@@ -1340,7 +1581,8 @@ function openClipEditor({ clip, file } = {}) {
         h("label", { class: "field" }, h("span", { class: "lbl" }, "Name"), name),
         h("div", { class: "field" }, h("span", { class: "lbl" }, "Emoji"), emoji, picks),
         browserSlot,
-        h("label", { class: "field" }, h("span", { class: "lbl" }, "Volume"), vol, volOut)),
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "Volume"), vol, volOut),
+        packField.el),
       h("div", { class: "modal-foot" },
         clip ? h("button", { class: "btn btn-ghost btn-danger", onclick: onDelete }, "Delete") : null,
         h("span", { style: { flex: 1 } }),
@@ -1618,15 +1860,19 @@ function openClipEditor({ clip, file } = {}) {
     if (!meta.name) { name.focus(); toast("Give your sound a name.", "err"); return; }
     submit.disabled = true;
     try {
+      let saved;
       if (clip) {
         const res = await api(`/api/soundboard/${clip.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(meta) });
         if (res.renamed) applyClipFileChange(res.renamed.from, res.renamed.to);
+        saved = res.clip;
       } else {
         const form = new FormData();
         form.append("meta", JSON.stringify(meta));
         form.append("file", encodeWav(buffer, sel.start, sel.end), "clip.wav");
-        await api("/api/soundboard", { method: "POST", body: form });
+        saved = (await api("/api/soundboard", { method: "POST", body: form })).clip;
       }
+      // The sound itself is saved by now, so a pack problem only warns
+      await packField.save(saved.file).catch((e) => toast(`Couldn't update its packs: ${e.message}`, "err"));
       await refreshClips();
       close();
       toast(clip ? `Saved ${meta.name}` : `Added ${meta.name} to the soundboard`, "ok");

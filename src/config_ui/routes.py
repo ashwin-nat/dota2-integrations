@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from src import osutil, sharing
 from src.config_ui.catalog import load_catalog
+from src.config_ui.pack_routes import setup_packs
 from src.config_ui.sharing_routes import setup_sharing
 from src.config_ui.files import AUDIO_EXTENSIONS, safe_filename
 from src.recorder import RECORDINGS_DIR
@@ -37,6 +38,7 @@ def setup_config_ui(
     sound: SoundManager,
     shutdown: Callable[[], None] | None = None,
     recording: bool = False,
+    on_packs_change: Callable[[], None] = lambda: None,
 ) -> None:
     """Mount the rules editor at /ui and its JSON API at /api on the GSI server's app."""
     routes = web.RouteTableDef()
@@ -176,6 +178,7 @@ def setup_config_ui(
     app.router.add_static("/ui/static", STATIC_DIR)
     setup_soundboard(app, sound, rules_path, reload)
     setup_sharing(app, rules_path, reload)
+    setup_packs(app, on_packs_change)
 
     @routes.get("/media/{name}")
     async def serve_media(request: web.Request) -> web.StreamResponse:
