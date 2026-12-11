@@ -79,14 +79,17 @@ class EventProcessor:
         logger.info(f"EventProcessor reset: {reason}")
 
     def process(self, raw_events: list[dict]) -> None:
-        """Store the frame's events; parse and emit the ones not in the previous frame."""
+        """Store the frame's events; parse and emit the ones not in the previous frame, oldest first."""
         seen = Counter(_key(e) for e in self.latest)
         self.latest = raw_events
+        fresh = []
         for raw in raw_events:
             key = _key(raw)
             if seen[key] > 0:  # already delivered (a repeat of the same text counts as new once the count grows)
                 seen[key] -= 1
                 continue
+            fresh.append(raw)
+        for raw in reversed(fresh):  # the game lists events newest first
             event_type = raw.get("event_type")
             parser = PARSERS.get(event_type)
             if parser is None:
