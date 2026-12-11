@@ -12,7 +12,7 @@ import asyncio
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import time
@@ -147,7 +147,7 @@ class StatsStore:
         return matches
 
     @asynccontextmanager
-    async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
+    async def _connect(self) -> AsyncGenerator[aiosqlite.Connection]:
         async with aiosqlite.connect(self._path, timeout=5) as db:
             await db.executescript(_SCHEMA)
             yield db
