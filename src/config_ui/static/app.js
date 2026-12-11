@@ -93,6 +93,7 @@ const S = {
   stats: null,        // /api/stats matches, newest first; null until loaded
   statsMatch: "",     // Stats tab: "" for all matches, else the match id shown
   statsOpen: new Set(), // Stats tab: lists showing every row, not just the top ones
+  statsPlayers: new Map(), // Stats tab: match id -> { player id: { hero_id, name } }, "loading", or null if OpenDota hasn't got it
 };
 
 const lookup = { items: new Map(), abilities: new Map() };
@@ -2218,6 +2219,48 @@ function statMatchRow(m) {
     })));
 }
 
+// Which hero each player id played, from OpenDota (the server saves it once found)
+async function loadStatPlayers(matchid) {
+  S.statsPlayers.set(matchid, "loading");
+  let players = null;
+  try {
+    players = (await api(`/api/stats/${encodeURIComponent(matchid)}/players`)).players;
+  } catch { /* shown as player numbers, with a retry */ }
+  S.statsPlayers.set(matchid, players);
+  if (S.tab === "stats" && S.statsMatch === matchid) render();
+}
+
+const CHAT_CHANNELS = { 11: "All", 12: "Team" };
+
+// The match's chat, in order: game clock, who (hero), channel, message
+function statChat(match) {
+  if (!S.statsPlayers.has(match.matchid)) loadStatPlayers(match.matchid);
+  const players = S.statsPlayers.get(match.matchid);
+  const known = players && players !== "loading";
+  const heroOf = (pid) => {
+    const p = known ? players[pid] : null;
+    const hero = p && S.catalog.heroes.find((x) => x.id === p.hero_id);
+    return { hero, name: p?.name };
+  };
+  return h("section", { class: "stat-panel stat-chat" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Chat"), h("span", { class: "count" }, match.chat.length)),
+    !match.chat.length ? h("p", { class: "hint" }, "Nobody said anything.") : null,
+    match.chat.length && players === null ? h("p", { class: "hint" }, "OpenDota doesn't have this match yet, so players show by number. ",
+      h("button", { class: "btn btn-sm", onclick: () => loadStatPlayers(match.matchid) }, "Try again")) : null,
+    h("div", { class: "stat-chat-rows" }, match.chat.map((c) => {
+      const { hero, name } = heroOf(c.player_id);
+      const team = c.player_id < 5 ? "radiant" : "dire";
+      return h("div", { class: "stat-chat-row" },
+        h("span", { class: "stat-chat-time" }, c.clock_time === null ? "–" : clock(c.clock_time)),
+        // The player's Steam name (from OpenDota), with the hero and side on hover
+        h("span", { class: `stat-chat-who ${team}`, title: `${hero?.name || `Player ${c.player_id}`} (${team === "radiant" ? "Radiant" : "Dire"})` },
+          hero ? h("img", { class: "stat-ico", src: heroImg(hero.key), alt: "", loading: "lazy" }) : h("span", { class: "stat-ico glyph" }, "●"),
+          h("span", { class: "t" }, name || hero?.name || `Player ${c.player_id}`)),
+        h("span", { class: "stat-chat-channel" }, CHAT_CHANNELS[c.channel] || `Channel ${c.channel}`),
+        h("span", { class: "stat-chat-msg" }, c.message));
+    })));
+}
+
 function renderStats() {
   const head = h("div", { class: "board-head" }, h("h1", {}, "Stats"));
   if (S.stats === null) {
@@ -2242,6 +2285,7 @@ function renderStats() {
     match ? h("p", { class: "hint" }, `${npcHero(match.hero).name} · ${statDate(match.ended_at)} · match ${match.matchid} · `, openDotaLink(match.matchid)) : h("p", { class: "hint" }, "Every spell cast, item used and sound played, over all your finished matches. Pick a match below to see just that one."),
     tiles,
     h("div", { class: "stat-panels" }, STAT_KINDS.map((k) => statBars(k, statTotals(scope, k.kind), !!match))),
+    match ? statChat(match) : null,
     h("div", { class: "section-title" }, "Matches", h("span", { class: "count" }, S.stats.length)),
     h("div", { class: "stat-matches" }, S.stats.map(statMatchRow)),
   ];

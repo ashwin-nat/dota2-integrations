@@ -101,8 +101,10 @@ async def main(
     bus.subscribe(CLIP_PLAYED_KEY, use_stats.on_clip_played, persistent=True)
     bus.subscribe(GAME_ENDED_KEY, use_stats.on_game_ended, persistent=True)
     bus.subscribe(stats.MATCH_FINISHED_KEY, stats_writer.on_event, persistent=True)
+    bus.subscribe(stats.CHAT_ADDED_KEY, stats_writer.on_event, persistent=True)
     chat_translator = translate.ChatTranslator()
     bus.subscribe(event_key("chat_message"), chat_translator.on_chat, persistent=True)
+    bus.subscribe(event_key("chat_message"), use_stats.on_chat, persistent=True)
     counts = ", ".join(f"{n} {t}" for t, n in compiled.counts().items())
     logger.info(f"Rule engine ready: {len(compiled.monitors)} monitors ({counts})")
     # -------------------------

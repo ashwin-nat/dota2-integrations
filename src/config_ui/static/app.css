@@ -887,6 +887,21 @@ label.btn { display: inline-flex; align-items: center; }
 .stat-match-sums { display: flex; gap: 14px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .stat-match-sums strong { color: var(--text); font-variant-numeric: tabular-nums; }
 
+.stat-chat { margin-top: 12px; }
+.stat-chat-rows { display: flex; flex-direction: column; gap: 2px; }
+.stat-chat-row {
+  display: grid; grid-template-columns: 5ch minmax(0, 190px) 5ch minmax(0, 1fr); align-items: center; gap: 10px;
+  min-height: 30px; padding: 2px 4px; border-radius: var(--radius);
+}
+.stat-chat-row:hover { background: var(--panel-2); }
+.stat-chat-time { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stat-chat-who { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
+.stat-chat-who .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-chat-who.radiant .t, .stat-chat-who.radiant .glyph { color: var(--green); }
+.stat-chat-who.dire .t, .stat-chat-who.dire .glyph { color: var(--red-hi); }
+.stat-chat-channel { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.stat-chat-msg { overflow-wrap: anywhere; }
+
 @media (max-width: 700px) {
   .stat-match { grid-template-columns: 48px minmax(0, 1fr); }
   .stat-match-img { width: 48px; height: 27px; }

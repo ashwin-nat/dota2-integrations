@@ -10,9 +10,12 @@ from src.rules.monitor_base import StateSnapshot
 from src.rules.uses_monitor import ABILITY, ITEM, USES_KEY
 from src.state.abilities import parse_abilities
 from src.rules.actions.sound import ClipPlayed
-from src.state.events import GameEnded
+from src.opendota import Player, parse_players, player_id
+from src.state.events import ChatChannel, ChatMessage, GameEnded
 from src.state.items import parse_items
-from src.stats import CLIP, MATCH_FINISHED_KEY, MatchFinished, StatsStore, StatsWriter, UseStats
+from src.stats import (
+    CHAT_ADDED_KEY, CLIP, MATCH_FINISHED_KEY, ChatLine, MatchFinished, StatsStore, StatsWriter, UseStats,
+)
 
 def _frame(clock, abilities=(), items=(), matchid="42"):
     """One in-progress update. abilities: (name, cooldown, max_cooldown); items: (slot, name, cooldown, max_cooldown)."""
@@ -206,7 +209,7 @@ async def test_store_saves_a_match_and_replaces_an_earlier_copy(tmp_path):
     (match,) = await StatsStore(db).matches()
     assert match == {
         "matchid": "42", "ended_at": NOV_4_2026, "hero": "h",
-        "ability": {"a": 2}, "item": {"item_blink": 1}, "clip": {"media/ez.mp3": 1},
+        "ability": {"a": 2}, "item": {"item_blink": 1}, "clip": {"media/ez.mp3": 1}, "chat": [],
     }
     # The same match saved again (a replayed recording) replaces it, not adds to it
     await StatsStore(db).save(_match(uses={(ABILITY, "b"): 1}, ended_at=NOV_4_2026 + 60))
@@ -246,3 +249,71 @@ async def test_writer_saves_each_published_match(tmp_path):
         await asyncio.sleep(0.01)
     task.cancel()
     assert [(m["matchid"], m["ability"]) for m in matches] == [("42", {"bristleback_quill_spray": 1})]
+
+
+OFFSET = 600  # chat game_time (from match load) minus the game clock, in these tests
+
+
+def _say(text, game_time, match_id="42", clock=None, player=3, channel=ChatChannel.ALL):
+    """A chat event; `clock` is the bus's clock stamp (None in hero selection)."""
+    return Event("event:chat_message", EventType.STARTED, None if clock is None else clock + OFFSET, clock,
+                 ChatMessage(game_time, player, channel, text), match_id=match_id)
+
+
+def test_chat_is_saved_with_the_match_on_the_game_clock():
+    stats = _stats()
+    stats.on_chat(_say("glhf", 100))  # hero selection: the clock isn't known yet
+    stats.on_chat(_say("mid", OFFSET + 75, clock=74, player=7, channel=ChatChannel.TEAM))
+    stats.on_chat(_say("demo", 5, match_id="0"))
+    stats.on_chat(_say("menu", 5, match_id=None))
+    (match,) = _finished(stats)
+    assert match.chat == (ChatLine(100 - OFFSET, 3, 11, "glhf"), ChatLine(75, 7, 12, "mid"))
+
+
+def test_post_game_chat_is_published_to_append():
+    stats = _stats()
+    added = []
+    stats.bus.subscribe(CHAT_ADDED_KEY, lambda e: added.append(e.payload))
+    stats.on_chat(_say("go", OFFSET, clock=0))
+    _finished(stats)
+    stats.on_chat(_say("gg", OFFSET + 2000, clock=1990))  # post-game: the bus clock stopped at the last in-progress update
+    assert [(a.matchid, a.line) for a in added] == [("42", ChatLine(2000, 3, 11, "gg"))]
+    stats.on_chat(_say("glhf", 50, match_id="43"))  # the next match starts its own
+    assert len(added) == 1
+    (match,) = _finished(stats, "43")
+    assert match.chat == (ChatLine(None, 3, 11, "glhf"),)  # never saw its clock
+
+
+@pytest.mark.asyncio
+async def test_store_keeps_chat_in_order_and_appends_post_game_chat(tmp_path):
+    store = StatsStore(tmp_path / "stats.db")
+    await store.save(MatchFinished("42", "h", {}, NOV_4_2026, (ChatLine(-30, 1, 11, "glhf"), ChatLine(75, 7, 12, "mid"))))
+    await store.add_chat("42", [ChatLine(2000, 3, 11, "gg")])
+    (match,) = await store.matches()
+    assert match["chat"] == [
+        {"clock_time": -30, "player_id": 1, "channel": 11, "message": "glhf"},
+        {"clock_time": 75, "player_id": 7, "channel": 12, "message": "mid"},
+        {"clock_time": 2000, "player_id": 3, "channel": 11, "message": "gg"},
+    ]
+    await store.save(MatchFinished("42", "h", {}, NOV_4_2026, (ChatLine(1, 1, 11, "again"),)))  # replayed: replaces
+    (match,) = await store.matches()
+    assert [c["message"] for c in match["chat"]] == ["again"]
+
+
+@pytest.mark.asyncio
+async def test_store_saves_players(tmp_path):
+    store = StatsStore(tmp_path / "stats.db")
+    assert await store.players("42") == {}
+    await store.save(_match())
+    await store.save_players("42", {0: Player(50, "a"), 6: Player(48, None)})
+    assert await store.players("42") == {0: Player(50, "a"), 6: Player(48, None)}
+    assert await store.players("43") == {}
+
+
+def test_opendota_player_slots_become_chat_player_ids():
+    # recordings/luna_ad.jsonl: GSI says you are Dire team_slot 1 (id 6) on Luna (48); OpenDota has you at slot 129
+    assert [player_id(s) for s in (0, 4, 128, 129, 132)] == [0, 4, 5, 6, 9]
+    data = {"players": [{"player_slot": 0, "hero_id": 50, "personaname": "a"}, {"player_slot": 129, "hero_id": 48}]}
+    assert parse_players(data) == {0: Player(50, "a"), 6: Player(48, None)}
+    assert parse_players({"error": "Not Found"}) is None
+    assert parse_players({"players": [{"player_slot": 0, "hero_id": 0}]}) is None  # heroes not known yet

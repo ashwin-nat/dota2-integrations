@@ -22,7 +22,7 @@ LATEST_VERSION_URL = "https://data.jsdelivr.com/v1/package/npm/dotaconstants"
 # Used when the latest version can't be looked up, or its data fails to build into a catalog
 PINNED_VERSION = "10.9.0"
 CACHE_PATH = Path(".cache/catalog.json")
-CATALOG_VERSION = 3  # bump when _build's output shape changes so stale caches refresh
+CATALOG_VERSION = 4  # bump when _build's output shape changes so stale caches refresh
 CHECK_INTERVAL = 6 * 3600  # seconds between looking for a newer game version
 _fetch_lock = asyncio.Lock()
 _last_check: float | None = None  # time.monotonic() of the last version lookup; None until the first one
@@ -76,6 +76,7 @@ def _build(heroes: dict, hero_abilities: dict, abilities: dict, items: dict, gam
             hero_abs.append({"key": ab_key, "name": ab["dname"], "desc": ab.get("desc") or "", "has_cd": _has_cooldown(ab.get("cd"))})
         hero_list.append({
             "key": key,
+            "id": hero.get("id"),  # Valve's hero id, as OpenDota reports it
             "name": hero.get("localized_name", key),
             "attr": hero.get("primary_attr"),
             "abilities": hero_abs,

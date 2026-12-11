@@ -115,3 +115,14 @@ def test_game_ended_is_published_once_on_the_first_post_game_update():
         _update(state, "POST_GAME", clock)
     _update(state, "POST_GAME", 1, matchid="2", provider={"timestamp": 1793779181})
     assert [(e.payload.matchid, e.payload.timestamp) for e in ended] == [("1", None), ("2", 1793779181)]
+
+
+def test_chat_in_hero_selection_carries_its_own_match_and_no_stale_clock():
+    state, _ = _state([])
+    chats = []
+    state._bus.subscribe("event:chat_message", chats.append)
+    _update(state, "GAME_IN_PROGRESS", 100, matchid="1")
+    say = {"events": [{"game_time": 5, "event_type": "chat_message", "player_id": 1, "channel_type": 11, "message": "hi"}]}
+    _update(state, "HERO_SELECTION", -60, matchid="2", **say)  # the next match: the bus still had match 1's clock
+    (chat,) = chats
+    assert (chat.match_id, chat.game_time, chat.clock_time) == ("2", None, None)

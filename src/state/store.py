@@ -50,8 +50,11 @@ class GameState:
         # Events (chat etc.) also happen outside a running game, e.g. in hero selection
         match_id = (data.get("map") or {}).get("matchid")
         if match_id is not None and match_id != self._events_match_id:
-            self._events_match_id = match_id
             self.event_processor.reset(f"Match ID changed from {self._events_match_id} to {match_id}")
+            self._events_match_id = match_id
+            # Events from hero selection on (chat) belong to this match. Its clock isn't known until pre-game.
+            self._bus.match_id = match_id
+            self._bus.game_time = self._bus.clock_time = None
         self.event_processor.process(data.get("events") or [])
 
         items = data.get("items")
