@@ -59,7 +59,9 @@ Lights, webhooks (they can hold API keys), logs and light passwords always stay 
 - **Admins** keep the library current without doing anything: every admin's app writes `Soundbo library.zip` into the shared folder whenever someone changes their rules or clips. It holds everyone's sound rules and soundboard clips with their sounds. In the editor, **Invite friends** shows both links and checks the library link works. Before listeners can open it, set its sharing to *Anyone with the link* in Drive once.
 - **New admins** need [Google Drive for desktop](https://www.google.com/drive/download/) and the folder shared with them as **Editor**. They paste the folder link from **Invite friends** (or from Drive's share email) into the same box. The app tells them what's left to do: install Drive, then add the folder to My Drive (**Organize → Add shortcut**). It joins by itself once the folder appears on their computer, and then fetches the sounds so the first one doesn't play late.
 
-**Sound packs.** **Export my pack** downloads one `.zip` with your own rules, soundboard clips and the sounds they use.
+**Switching sounds on and off.** Group sounds that belong together in the **Sound packs** tab, such as *Metal*, then switch the whole pack from **Packs** in the top bar. Friends in the same shared folder see your packs and can add to them, but switching one only changes what plays for you.
+
+**Sharing a .zip.** **Export my pack** downloads one `.zip` with your own rules, soundboard clips and the sounds they use.
 - **Sharing yours:** upload the `.zip` to Google Drive in your browser and set its access to *Anyone with the link*. Then send the link.
 - **Adding a friend's:** paste their link into the Friends tab, or drop their `.zip` on it.
 - **Updates:** packs added from a link are checked for updates every 30 minutes. To publish an update, open the file in Drive and use **Manage versions** to upload the new `.zip`, so the link stays the same. Dropbox links and plain https links work too.
