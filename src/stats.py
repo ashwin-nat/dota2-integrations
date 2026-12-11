@@ -2,26 +2,28 @@
 
 `UsesMonitor` (src/rules/uses_monitor.py) publishes every spell / item use on the bus and
 `SoundExecutor` every clip it plays; `UseStats.on_use` and `on_clip_played` count them in memory.
-`UseStats.on_game_ended` finishes the match at post-game and puts it on `UseStats.finished`, and the
-app writes it with `StatsStore.save()` into stats.db. A match that never reaches post-game (left
-mid-game, app stopped) is not written. The handlers run on the bus and do no I/O.
+At post-game `UseStats.on_game_ended` publishes the match as a `MatchFinished` event, and
+`StatsWriter` (shaped like the action executors: `on_event` queues, a worker writes) saves it into
+stats.db with `StatsStore`. A match that never reaches post-game (left mid-game, app stopped) is
+not written. The bus handlers do no I/O.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import sqlite3
+import time
 from collections import Counter
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-import time
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
 from src.rules.actions.sound import ClipPlayed
-from src.rules.bus import Event
+from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.uses_monitor import ABILITY, ITEM, Use
 from src.state.events import GameEnded
 
@@ -34,28 +36,36 @@ STATS_DB = Path("stats.db")
 
 CLIP = "clip"  # the kind of a played sound clip; spells and items are ABILITY and ITEM
 
+MATCH_FINISHED_KEY = "stats:match_finished"  # the bus key a match is published under at post-game
+
+
+@dataclass(frozen=True)
+class MatchFinished(EventPayload):
+    """One match's counts, published at its post-game for `StatsWriter` to save."""
+    matchid: str
+    hero: str | None
+    uses: dict[tuple[str, str], int]  # (ABILITY, ITEM or CLIP, name) -> count
+    ended_at: int  # Unix seconds, by the game's own clock (so a replayed recording keeps the real date)
+
 
 @dataclass
-class FinishedMatch:
-    """One match's counts, written to the database at its post-game."""
+class _Match:
+    """The match being counted."""
     matchid: str
     hero: str | None = None
-    uses: Counter[tuple[str, str]] = field(default_factory=Counter)  # (ABILITY, ITEM or CLIP, name) -> count
-    # When the match ended, Unix seconds, by the game's own clock (so a replayed recording keeps
-    # the real date); set at post-game
-    ended_at: int | None = None
+    uses: Counter[tuple[str, str]] = field(default_factory=Counter)
 
 
 class UseStats:
     """Counts spell and item uses and played clips for the current match, in memory.
 
     Subscribe `on_use` to `USES_KEY`, `on_clip_played` to `CLIP_PLAYED_KEY` and `on_game_ended`
-    to `GAME_ENDED_KEY`. At post-game the match is put on `finished`, for the app to save.
+    to `GAME_ENDED_KEY`. At post-game the match is published on the bus as `MATCH_FINISHED_KEY`.
     """
 
-    def __init__(self) -> None:
-        self._match: FinishedMatch | None = None  # the match being counted
-        self.finished: asyncio.Queue[FinishedMatch] = asyncio.Queue()
+    def __init__(self, bus: EventBus) -> None:
+        self._bus = bus
+        self._match: _Match | None = None
 
     def counts(self, kind: str) -> dict[str, int]:
         """The current match's counts of ABILITY, ITEM or CLIP."""
@@ -72,14 +82,14 @@ class UseStats:
             self._count(event.match_id, CLIP, clip.file)
 
     def on_game_ended(self, event: Event) -> None:
-        """The match reached post-game: log it and hand it over, if it is the one being counted."""
+        """The match reached post-game: log it and publish it, if it is the one being counted."""
         match = self._match
         if not isinstance(event.payload, GameEnded) or match is None or match.matchid != event.payload.matchid:
             return
         self._match = None
-        match.ended_at = event.payload.timestamp or int(time.time())
-        logger.info(_summary(match))
-        self.finished.put_nowait(match)
+        finished = MatchFinished(match.matchid, match.hero, dict(match.uses), event.payload.timestamp or int(time.time()))
+        logger.info(_summary(finished))
+        self._bus.emit(MATCH_FINISHED_KEY, finished)
 
     def _count(self, match_id: str | None, kind: str, name: str, hero: str | None = None) -> None:
         """Add one to (kind, name) in the match, starting a new match on a new id."""
@@ -87,9 +97,32 @@ class UseStats:
             return
         if self._match is None or self._match.matchid != match_id:
             # A match left before its post-game is dropped
-            self._match = FinishedMatch(match_id)
+            self._match = _Match(match_id)
         self._match.hero = hero or self._match.hero
         self._match.uses[kind, name] += 1
+
+
+class StatsWriter:
+    """Saves each finished match. Subscribe `on_event` to `MATCH_FINISHED_KEY` and run `workers()`.
+
+    Like the action executors: the bus handler only queues, a worker does the (async) write.
+    """
+
+    def __init__(self, store: StatsStore) -> None:
+        self._store = store
+        self._queue: asyncio.Queue[MatchFinished] = asyncio.Queue()
+
+    def on_event(self, event: Event) -> None:
+        if isinstance(event.payload, MatchFinished):
+            self._queue.put_nowait(event.payload)
+
+    def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
+        """The queue-draining coroutine that writes the matches."""
+        return {"stats_writer": self._drain()}
+
+    async def _drain(self) -> None:
+        while True:
+            await self._store.save(await self._queue.get())
 
 
 _SCHEMA = """
@@ -114,7 +147,7 @@ class StatsStore:
     def __init__(self, path: Path = STATS_DB) -> None:
         self._path = path
 
-    async def save(self, match: FinishedMatch) -> None:
+    async def save(self, match: MatchFinished) -> None:
         """Store the match, replacing it if it was stored before (a replayed recording). Logs, not raises, a failure."""
         try:
             async with self._connect() as db:
@@ -153,7 +186,7 @@ class StatsStore:
             yield db
 
 
-def _summary(match: FinishedMatch) -> str:
+def _summary(match: MatchFinished) -> str:
     lines = [f"Match {match.matchid} uses ({match.hero or 'unknown hero'}):"]
     for title, kind in (("Spells", ABILITY), ("Items", ITEM), ("Clips", CLIP)):
         ranked = sorted(((name, n) for (k, name), n in match.uses.items() if k == kind), key=lambda kv: (-kv[1], kv[0]))

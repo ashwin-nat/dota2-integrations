@@ -94,11 +94,13 @@ async def main(
     executor_by_type = {e.action_type: e for e in executors}
     compiled = compile_rules(rules_config.rules, bus, executor_by_type)
     state = GameState(compiled, bus, arbiter)
-    use_stats = stats.UseStats()
+    use_stats = stats.UseStats(bus)
     stats_store = stats.StatsStore()
+    stats_writer = stats.StatsWriter(stats_store)
     bus.subscribe(USES_KEY, use_stats.on_use, persistent=True)
     bus.subscribe(CLIP_PLAYED_KEY, use_stats.on_clip_played, persistent=True)
     bus.subscribe(GAME_ENDED_KEY, use_stats.on_game_ended, persistent=True)
+    bus.subscribe(stats.MATCH_FINISHED_KEY, stats_writer.on_event, persistent=True)
     chat_translator = translate.ChatTranslator()
     bus.subscribe(event_key("chat_message"), chat_translator.on_chat, persistent=True)
     counts = ", ".join(f"{n} {t}" for t, n in compiled.counts().items())
@@ -160,11 +162,6 @@ async def main(
                     logger.warning(f"Could not check pack {pack['name']!r} for updates: {e}")
             await asyncio.sleep(30 * 60)
 
-    async def save_stats() -> None:
-        """Write each match when it reaches post-game."""
-        while True:
-            await stats_store.save(await use_stats.finished.get())
-
     async def ingest() -> None:
         while True:
             data = await queue.get()
@@ -190,7 +187,7 @@ async def main(
         asyncio.create_task(refresh_packs(), name="packs"),
         asyncio.create_task(publish_library(), name="library"),
         asyncio.create_task(chat_translator.run(), name="chat_translation"),
-        asyncio.create_task(save_stats(), name="stats"),
+        *[asyncio.create_task(coro, name=name) for name, coro in stats_writer.workers().items()],
         *[
             asyncio.create_task(coro, name=name)
             for executor in executors
