@@ -13,6 +13,7 @@ Dota 2 GSI (Game State Integration) receiver. Accepts raw POST payloads from the
 - `uv` — dependency and environment management
 - `yt-dlp` — fetches audio from video links for the soundboard
 - `lameenc` — encodes soundboard clips to MP3
+- `aiosqlite` — the use stats database (`stats.db`)
 
 ## Running
 
@@ -42,6 +43,8 @@ Uploads never overwrite a different file (`unique_path`) and are decoded with py
 
 Chat translation (`src/translate.py`): non-English chat is detected (`lingua`, English plus Russian, Spanish, Tagalog and Chinese (`Detector.SUPPORTED`), needs >= 8 characters (`Detector.MIN_LENGTH`) and >= 0.5 confidence, so slang like "gg wp" is skipped) and translated to English offline, then logged as `Chat [team] player 3 (ru->en): ...` after the original line (`ChatTranslator.on_chat` is the one chat subscriber and also does the plain chat logging). The Argos library is not used (it pulls in torch): `ctranslate2` + `sentencepiece` run the Argos `<lang>->en` packages directly, extracting only `model/` and `sentencepiece.model`. A pack is ~150 MB and is downloaded on first sight of that language into `translate_models/` (gitignored); messages arriving during the download are queued (5 per language) and translated once it is ready, and a failed download retries after 10 minutes. `ChatTranslator.on_chat` only queues (bus handlers must not block); `run()` is the worker task in `main.py`.
 
+Use stats: `UsesMonitor` (`src/rules/uses_monitor.py`) is a built-in monitor (`MonitorType.USES`, not in `AnyMonitor`, so never in rules.json) that `compile_rules` always adds to `CompiledRules.builtin`, which `evaluate_all` and `clear_all` run like rule monitors. It publishes a `Use(kind, name, hero)` event under `USES_KEY` (`stats:uses`) for every spell or item use. Inside, it builds a `COOLDOWN_STARTED` monitor (the same classes rules use, so Blink/BKB/wards/Charge of Darkness/Invoker behave the same) on a private bus for every non-passive ability and cooldown item seen this match; one that appears after its first update is first shown a frame without it, so an Invoker spell invoked and cast between updates counts. Items without a cooldown (Tango, Salve) aren't counted. `SoundExecutor` publishes `ClipPlayed(file, rule_id)` under `CLIP_PLAYED_KEY` (`stats:clip_played`) after each clip it actually plays (not burst-dropped, filtered or missing). `UseStats.on_use` and `on_clip_played` (`src/stats.py`, persistent bus subscribers) count each match in memory, keyed by `Event.match_id` (the bus stamps every event with the match id `GameState` sets, like game and clock time); clips are kind `clip` in the same `uses` table. At post-game its summary is logged and it is put on `UseStats.finished`, on `GAME_ENDED_KEY` (`event:game_ended`, a `GameEnded(matchid, timestamp)` event `GameState` publishes once per match on its first `POST_GAME` update, `timestamp` being the game client's `provider.timestamp`, so the match's `ended_at` is the real time even for a replayed recording; post-game lasts about 8-17 updates). `save_stats` in `main.py` writes it with `StatsStore.save` into `stats.db` (SQLite through `aiosqlite`, tables `matches` and `uses`), replacing an earlier copy of the same match (a replayed recording). Only post-game writes: a match left before it (abandoned, app stopped or restarted, a new match started) is dropped. Match id `0` (demo mode, hero practice) is not counted. The editor's Stats tab (`renderStats` in `app.js`) reads `GET /api/stats` (`src/config_ui/stats_routes.py`) when opened, so it shows finished matches: total tiles, ranked bars of spells, items and sounds for all matches or one, and the match list, each match linking to `https://www.opendota.com/matches/<id>`.
+
 Requires `lighting_config_{vendor}.json` (e.g. `lighting_config_tapo.json`, auto-created on first run) and an optional `rules.json` in the project root.
 
 ## Project Structure
@@ -57,6 +60,7 @@ src/
 ├── dota_setup.py              # writes Dota's gamestate_integration cfg
 ├── tray.py                    # menu bar / tray icon for the packaged app
 ├── log_setup.py               # stdout + rotating file logging
+├── stats.py                   # counts spell / item uses and played clips per match (UseStats), saved to stats.db (StatsStore)
 ├── recorder.py                # Recorder — keeps payloads in memory for --record, saves JSONL
 ├── ingress/
 │   └── http_server.py         # POST / handler (logs and strips a top-level `note` field if present), GET /state debug dump, /record/save in record mode
@@ -77,10 +81,11 @@ src/
 │   ├── hero_monitor.py        # hero configs + monitors: HeroAliveMonitor (killed / respawned, ends) and generic stateful HeroBoolMonitor (any HeroState bool via `field`; HeroAliveMonitor is its alive case) and HeroIntMonitor (fires when any HeroState int rises)
 │   ├── hero_buff_monitor.py   # hero_buff config + monitor (permanent-buff stack gained / lost)
 │   ├── periodic_monitor.py    # periodic and once configs + monitors (game clock)
+│   ├── uses_monitor.py        # built-in monitor: a `Use` event for every spell / item use, for the stats
 │   └── actions/
 │       ├── base.py            # ActionBinding, ActionExecutor ABC
 │       ├── light.py           # LightExecutor — sets/clears LightingArbiter requests
-│       ├── sound.py           # SoundExecutor — queue + worker, burst drop
+│       ├── sound.py           # SoundExecutor — queue + worker, burst drop; publishes each played clip (ClipPlayed)
 │       └── webhook.py         # WebhookExecutor — queue + worker, cooldown
 ├── config_ui/
 │   ├── routes.py              # /ui editor + /api (config get/put, media list/upload, play, catalog)
@@ -88,6 +93,7 @@ src/
 │   ├── soundboard.py          # soundboard clips API (create/edit/delete/play, link fetch via yt-dlp)
 │   ├── files.py               # allowed audio extensions, safe_filename()
 │   ├── sharing_routes.py      # /api/sharing (on/off, folder browser) and /api/pack(s) (export, import, refresh, remove)
+│   ├── stats_routes.py        # /api/stats: every finished match with its spell, item and clip counts
 │   └── static/                # index.html, app.js, app.css (vanilla, no build step); emoji.js (every emoji with CLDR keywords and slang aliases) is generated by tools/build_emoji.py
 ├── lighting/                  # LightingArbiter, LightingController, vendor drivers (tapo, tuya, log)
 └── sound/

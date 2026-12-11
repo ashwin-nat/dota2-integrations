@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 RULES_PATH = Path("rules.json")
 
-from src import dota_setup, osutil, packs, sharing, translate, tray
+from src import dota_setup, osutil, packs, sharing, stats, translate, tray
 from src.config_ui import setup_config_ui
 from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
 from src.lighting import load_lighting_controller
@@ -26,9 +26,11 @@ from src.recorder import Recorder
 from src.rules import RulesConfig, compile_rules
 from src.rules.actions import (ActionExecutor, LightExecutor, SoundExecutor,
                                WebhookExecutor)
+from src.rules.actions.sound import CLIP_PLAYED_KEY
 from src.rules.bus import EventBus
+from src.rules.uses_monitor import USES_KEY
 from src.sound import SoundManager
-from src.state.events import event_key
+from src.state.events import GAME_ENDED_KEY, event_key
 from src.state.store import GameState
 
 logger = logging.getLogger(__name__)
@@ -85,13 +87,18 @@ async def main(
     # --- Rule engine setup ---
     sound = SoundManager(default_volume=rules_config.sound.volume / 100)
     arbiter = LightingArbiter(lighting)
-    sound_executor = SoundExecutor(sound, dump_filter=dump_filter)
+    bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
+    sound_executor = SoundExecutor(sound, bus, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
     executors: list[ActionExecutor] = [LightExecutor(arbiter), sound_executor, WebhookExecutor()]
     executor_by_type = {e.action_type: e for e in executors}
-    bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
     compiled = compile_rules(rules_config.rules, bus, executor_by_type)
     state = GameState(compiled, bus, arbiter)
+    use_stats = stats.UseStats()
+    stats_store = stats.StatsStore()
+    bus.subscribe(USES_KEY, use_stats.on_use, persistent=True)
+    bus.subscribe(CLIP_PLAYED_KEY, use_stats.on_clip_played, persistent=True)
+    bus.subscribe(GAME_ENDED_KEY, use_stats.on_game_ended, persistent=True)
     chat_translator = translate.ChatTranslator()
     bus.subscribe(event_key("chat_message"), chat_translator.on_chat, persistent=True)
     counts = ", ".join(f"{n} {t}" for t, n in compiled.counts().items())
@@ -153,6 +160,11 @@ async def main(
                     logger.warning(f"Could not check pack {pack['name']!r} for updates: {e}")
             await asyncio.sleep(30 * 60)
 
+    async def save_stats() -> None:
+        """Write each match when it reaches post-game."""
+        while True:
+            await stats_store.save(await use_stats.finished.get())
+
     async def ingest() -> None:
         while True:
             data = await queue.get()
@@ -178,6 +190,7 @@ async def main(
         asyncio.create_task(refresh_packs(), name="packs"),
         asyncio.create_task(publish_library(), name="library"),
         asyncio.create_task(chat_translator.run(), name="chat_translation"),
+        asyncio.create_task(save_stats(), name="stats"),
         *[
             asyncio.create_task(coro, name=name)
             for executor in executors
@@ -186,7 +199,7 @@ async def main(
         asyncio.create_task(
             serve(
                 queue,
-                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, shutdown=stop.set, recording=recorder is not None),
+                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, stats_store, shutdown=stop.set, recording=recorder is not None),
                 on_started=_open_editor,
                 recorder=recorder,
                 state=state,

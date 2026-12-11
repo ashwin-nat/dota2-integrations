@@ -24,6 +24,7 @@ class MonitorType(StrEnum):
     ABILITY = "ability"
     PERIODIC = "periodic"
     ONCE = "once"
+    USES = "uses"  # built in, every spell / item use for the stats; not a rule trigger
 
 
 class MonitorConfig(BaseModel):

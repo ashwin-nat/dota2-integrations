@@ -31,7 +31,7 @@ def _setup(rules):
     arbiter = FakeArbiter()
     executors = {
         ActionType.LIGHT: LightExecutor(arbiter),
-        ActionType.PLAY_SOUND: SoundExecutor(sound=None),
+        ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus()),
         ActionType.WEBHOOK: WebhookExecutor(),
     }
     bus = EventBus()
@@ -134,7 +134,7 @@ def test_compile_skips_a_repeated_rule_id_and_keeps_the_first(caplog):
     arbiter = FakeArbiter()
     executors = {
         ActionType.LIGHT: LightExecutor(arbiter),
-        ActionType.PLAY_SOUND: SoundExecutor(sound=None),
+        ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus()),
         ActionType.WEBHOOK: WebhookExecutor(),
     }
     with caplog.at_level("WARNING"):
@@ -304,7 +304,7 @@ def _invoker_frame(clock, *spells):
     return StateSnapshot(None, None, Abilities({
         f"ability{i}": Ability(f"ability{i}", name, name, 1, cd == 0, False, True, cd, max_cd, False)
         for i, (name, cd, max_cd) in enumerate(slots)
-    }), None, None, SimpleNamespace(clock_time=clock))
+    }), None, None, SimpleNamespace(clock_time=clock, matchid="1"))
 
 
 def test_invoker_spell_invoked_and_cast_between_frames_fires():

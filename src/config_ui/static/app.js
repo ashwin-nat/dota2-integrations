@@ -90,6 +90,9 @@ const S = {
   join: null,         // joining a shared folder from its link: { link, name, status }
   invite: null,       // /api/sharing/invite links while the invite panel is open
   shareSetup: null,   // folder picker state while turning sharing on or changing it
+  stats: null,        // /api/stats matches, newest first; null until loaded
+  statsMatch: "",     // Stats tab: "" for all matches, else the match id shown
+  statsOpen: new Set(), // Stats tab: lists showing every row, not just the top ones
 };
 
 const lookup = { items: new Map(), abilities: new Map() };
@@ -675,6 +678,7 @@ $("#tabs").addEventListener("click", (e) => {
   render();
   // Pick up whatever friends synced since last look
   if (["friends", "soundboard", "rules"].includes(S.tab)) Promise.all([loadSharing(), refreshClips()]).then(render);
+  if (S.tab === "stats") loadStats();
 });
 
 // ---- Board ----
@@ -683,10 +687,10 @@ function render() {
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === S.tab);
   const board = $("#board");
   const scroll = board.scrollTop;
-  // The soundboard and Friends tabs don't use the inspector, so they get its width too
-  $(".layout").classList.toggle("no-inspector", S.tab === "soundboard" || S.tab === "friends");
+  // The soundboard, Friends and Stats tabs don't use the inspector, so they get its width too
+  $(".layout").classList.toggle("no-inspector", ["soundboard", "friends", "stats"].includes(S.tab));
   board.dataset.tab = S.tab; // lets a tab tune its own text size
-  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, friends: renderFriends }[S.tab])()].flat().filter(Boolean));
+  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, friends: renderFriends, stats: renderStats }[S.tab])()].flat().filter(Boolean));
   board.scrollTop = scroll;
   renderInspector();
 }
@@ -2099,6 +2103,149 @@ async function playFriendClip(c, tile) {
 }
 
 // ---- Inspector ----
+
+// ---- Stats tab ----
+
+const STAT_KINDS = [
+  { kind: "ability", title: "Spells", total: "Spell casts", units: ["cast", "casts"], empty: "No spells cast yet." },
+  { kind: "item", title: "Items", total: "Item uses", units: ["use", "uses"], empty: "No items used yet." },
+  { kind: "clip", title: "Sounds", total: "Sounds played", units: ["play", "plays"], empty: "No sounds played yet." },
+];
+const unitWord = (n, [one, many]) => (n === 1 ? one : many);
+const STAT_TOP = 10; // rows a list shows until "Show all"
+
+async function loadStats() {
+  try {
+    S.stats = (await api("/api/stats")).matches;
+  } catch {
+    S.stats = S.stats || [];
+    toast("Couldn't load the stats.", "err");
+  }
+  if (S.tab === "stats") render();
+}
+
+const npcHero = (npc) => {
+  const key = (npc || "").replace(/^npc_dota_hero_/, "");
+  return { key, name: S.catalog.heroes.find((x) => x.key === key)?.name || key.replace(/_/g, " ") || "Unknown hero" };
+};
+
+// When the match ended, from Unix seconds (the game's clock)
+const statDate = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+// The match on OpenDota, in a new tab. Clicking it doesn't also pick the match in the list.
+const openDotaLink = (matchid) => h("a", {
+  class: "stat-od", href: `https://www.opendota.com/matches/${encodeURIComponent(matchid)}`,
+  target: "_blank", rel: "noopener noreferrer", title: "Open this match on OpenDota",
+  onclick: (e) => e.stopPropagation(),
+}, "OpenDota ↗");
+
+// Display name, picture and subtitle for one counted thing
+function statLabel(kind, key) {
+  if (kind === "ability") {
+    const ab = lookup.abilities.get(key);
+    return { name: ab?.name || key, sub: ab?.hero.name, img: abilityImg(key), square: true };
+  }
+  if (kind === "item") {
+    const item = lookup.items.get(key);
+    return { name: item?.name || key, img: itemImg(item?.img || key.replace(/^item_/, "")) };
+  }
+  return { name: fileName(key), glyph: "♪" };
+}
+
+// Counts of one kind over the given matches, and in how many matches each was used
+function statTotals(matches, kind) {
+  const totals = new Map();
+  for (const m of matches) {
+    for (const [key, n] of Object.entries(m[kind] || {})) {
+      const t = totals.get(key) || { n: 0, matches: 0 };
+      t.n += n;
+      t.matches += 1;
+      totals.set(key, t);
+    }
+  }
+  return [...totals].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0]));
+}
+
+const sumCounts = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0);
+
+function statTile(label, value) {
+  return h("div", { class: "stat-tile" }, h("div", { class: "stat-tile-label" }, label), h("div", { class: "stat-tile-value" }, value.toLocaleString()));
+}
+
+// Ranked bars, largest first: one hue, the name and count on every row
+function statBars({ kind, title, units, empty }, rows, perMatch) {
+  const open = S.statsOpen.has(kind);
+  const shown = open ? rows : rows.slice(0, STAT_TOP);
+  const max = rows[0]?.[1].n || 1;
+  return h("section", { class: "stat-panel" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, title), h("span", { class: "count" }, rows.length)),
+    !rows.length ? h("p", { class: "hint" }, empty) : null,
+    h("div", { class: "stat-rows" }, shown.map(([key, t]) => {
+      const l = statLabel(kind, key);
+      const tip = `${t.n} ${unitWord(t.n, units)}${perMatch ? "" : ` in ${t.matches} ${unitWord(t.matches, ["match", "matches"])}`}`;
+      return h("div", { class: "stat-row", "data-tip-title": l.name, "data-tip": tip },
+        kind === "clip" && hasMedia(key)
+          ? h("span", { class: "stat-ico glyph" }, playButton(key, () => 100))
+          : l.img
+            // Some sub-abilities have no picture on Valve's CDN: show a placeholder instead of a blank
+            ? h("img", { class: `stat-ico ${l.square ? "square" : ""}`, src: l.img, alt: "", loading: "lazy",
+              onerror: (e) => e.target.replaceWith(h("span", { class: "stat-ico glyph" }, "✦")) })
+            : h("span", { class: "stat-ico glyph" }, l.glyph),
+        h("span", { class: "stat-name" }, h("span", { class: "t" }, l.name), l.sub ? h("span", { class: "s" }, l.sub) : null),
+        h("span", { class: "stat-bar", "aria-hidden": "true" }, h("span", { class: "stat-fill", style: { width: `${(t.n / max) * 100}%` } })),
+        h("span", { class: "stat-n" }, t.n.toLocaleString()));
+    })),
+    rows.length > STAT_TOP ? h("button", { class: "btn btn-sm stat-more", onclick: () => {
+      if (open) S.statsOpen.delete(kind); else S.statsOpen.add(kind);
+      render();
+    } }, open ? "Show top 10" : `Show all ${rows.length}`) : null);
+}
+
+function statMatchRow(m) {
+  const hero = npcHero(m.hero);
+  const pick = () => { S.statsMatch = m.matchid; S.statsOpen.clear(); render(); };
+  // A div, not a button: it holds the OpenDota link
+  return h("div", {
+    class: `stat-match ${S.statsMatch === m.matchid ? "selected" : ""}`, role: "button", tabindex: "0", onclick: pick,
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(); } },
+  },
+    h("span", { class: "stat-match-img", style: m.hero ? { backgroundImage: `url("${heroImg(hero.key)}")` } : null }),
+    h("span", { class: "stat-name" }, h("span", { class: "t" }, hero.name),
+      h("span", { class: "s" }, `${statDate(m.ended_at)} · match ${m.matchid} · `, openDotaLink(m.matchid))),
+    h("span", { class: "stat-match-sums" }, STAT_KINDS.map((k) => {
+      const n = sumCounts(m[k.kind]);
+      return h("span", {}, h("strong", {}, n.toLocaleString()), ` ${unitWord(n, k.units)}`);
+    })));
+}
+
+function renderStats() {
+  const head = h("div", { class: "board-head" }, h("h1", {}, "Stats"));
+  if (S.stats === null) {
+    loadStats();
+    return [head, h("p", { class: "hint" }, "Loading…")];
+  }
+  if (!S.stats.length) {
+    return [head, h("p", { class: "hint" }, "No matches yet. Play a match and every spell you cast, item you use and sound that plays is counted here once it ends. Demo mode and hero practice aren't counted.")];
+  }
+  const match = S.stats.find((m) => m.matchid === S.statsMatch);
+  if (!match) S.statsMatch = "";
+  const scope = match ? [match] : S.stats;
+  head.append(h("select", { "aria-label": "Show stats for", onchange: (e) => { S.statsMatch = e.target.value; S.statsOpen.clear(); render(); } },
+    h("option", { value: "", selected: !match }, `All matches (${S.stats.length})`),
+    S.stats.map((m) => h("option", { value: m.matchid, selected: m === match }, `${npcHero(m.hero).name} · ${statDate(m.ended_at)}`))));
+  if (match) head.append(h("button", { class: "btn btn-sm", onclick: () => { S.statsMatch = ""; S.statsOpen.clear(); render(); } }, "All matches"));
+  const tiles = h("div", { class: "stat-tiles" },
+    match ? null : statTile("Matches", S.stats.length),
+    STAT_KINDS.map((k) => statTile(k.total, scope.reduce((a, m) => a + sumCounts(m[k.kind]), 0))));
+  return [
+    head,
+    match ? h("p", { class: "hint" }, `${npcHero(match.hero).name} · ${statDate(match.ended_at)} · match ${match.matchid} · `, openDotaLink(match.matchid)) : h("p", { class: "hint" }, "Every spell cast, item used and sound played, over all your finished matches. Pick a match below to see just that one."),
+    tiles,
+    h("div", { class: "stat-panels" }, STAT_KINDS.map((k) => statBars(k, statTotals(scope, k.kind), !!match))),
+    h("div", { class: "section-title" }, "Matches", h("span", { class: "count" }, S.stats.length)),
+    h("div", { class: "stat-matches" }, S.stats.map(statMatchRow)),
+  ];
+}
 
 function renderInspector() {
   const insp = $("#inspector");

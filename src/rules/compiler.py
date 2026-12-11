@@ -10,18 +10,20 @@ from src.rules.actions import ActionBinding, ActionExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType, Rule
 from src.rules.monitor_base import Monitor, StateSnapshot
+from src.rules.uses_monitor import uses_rule
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class CompiledRules:
-    """Every monitor built from rules.json, one per rule, in rule order."""
+    """Every monitor built from rules.json, one per rule, in rule order, then the built-in ones."""
     monitors: list[Monitor] = field(default_factory=list)
+    builtin: list[Monitor] = field(default_factory=list)  # not from a rule (the stats' uses monitor)
 
     def evaluate_all(self, snap: StateSnapshot) -> None:
         """Run every monitor against one update."""
-        for monitor in self.monitors:
+        for monitor in (*self.monitors, *self.builtin):
             monitor.run(snap)
 
     def evaluate_before_horn(self, snap: StateSnapshot) -> None:
@@ -32,7 +34,7 @@ class CompiledRules:
 
     def clear_all(self) -> None:
         """Reset every monitor's per-match state (on a match change)."""
-        for monitor in self.monitors:
+        for monitor in (*self.monitors, *self.builtin):
             monitor.reset()
 
     def counts(self) -> dict[str, int]:
@@ -46,6 +48,7 @@ def compile_rules(
     executors: Mapping[ActionType, ActionExecutor[Any]],
 ) -> CompiledRules:
     """Build one monitor per rule, register its enabled actions on the executors, and subscribe them.
+    The built-in uses monitor (stats) is always added, in `builtin`.
 
     Every rule publishes under its own key (its id), so each key has exactly one monitor and
     one list of actions. Rules on the same trigger just get separate monitors, and every action
@@ -71,6 +74,10 @@ def compile_rules(
             executors[action.type].register(
                 rule.id, ActionBinding(rule.id, m.type, m.event, action)
             )
+
+    # Built in, for the stats: publishes every spell and item use (no actions, not in rules.json)
+    uses = uses_rule()
+    compiled.builtin.append(uses.monitor.build(bus, uses))
 
     for executor in executors.values():
         for key in executor.keys():

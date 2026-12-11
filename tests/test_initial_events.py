@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from src.rules.actions import ActionBinding, SoundExecutor
-from src.rules.bus import Event, EventType
+from src.rules.bus import Event, EventBus, EventType
 from src.rules.config import ActionType
 from src.rules.monitor_config import MonitorType
 from tests.test_game_state import _state, _update
@@ -40,7 +40,7 @@ def test_the_initial_flag_does_not_leak_to_events_outside_a_first_update():
 
 
 def test_sound_executor_skips_initial_events_only():
-    executor = SoundExecutor(sound=None)
+    executor = SoundExecutor(sound=None, bus=EventBus())
     executor.register("r", ActionBinding("r", MonitorType.MAP, "DAYTIME_STARTED", SimpleNamespace(type=ActionType.PLAY_SOUND)))
     executor.on_event(Event("r", EventType.STARTED, 0, 0, initial=True))
     assert executor._queue.qsize() == 0

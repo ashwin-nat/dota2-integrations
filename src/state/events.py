@@ -55,6 +55,16 @@ def event_key(event_type: str) -> str:
     return f"event:{event_type}"
 
 
+@dataclass(frozen=True)
+class GameEnded(EventPayload):
+    """Published by GameState itself (not from the GSI events block) on a match's first post-game update."""
+    matchid: str
+    timestamp: int | None  # the game client's clock (`provider.timestamp`, Unix seconds) at that update
+
+
+GAME_ENDED_KEY = event_key("game_ended")
+
+
 def _key(raw: dict) -> str:
     return json.dumps(raw, sort_keys=True)
 

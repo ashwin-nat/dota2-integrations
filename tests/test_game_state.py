@@ -2,6 +2,7 @@ from src.rules import RulesConfig, compile_rules
 from src.rules.actions import LightExecutor, SoundExecutor, WebhookExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType
+from src.state.events import GAME_ENDED_KEY
 from src.state.store import GameState
 
 
@@ -30,7 +31,7 @@ def _state(rules):
     arbiter = FakeArbiter()
     executors = {
         ActionType.LIGHT: LightExecutor(arbiter),
-        ActionType.PLAY_SOUND: SoundExecutor(sound=None),
+        ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus()),
         ActionType.WEBHOOK: WebhookExecutor(),
     }
     bus = EventBus()
@@ -103,3 +104,14 @@ def test_events_processor_resets_on_match_change():
     assert state._bus.published == 1
     _update(state, "HERO_SELECTION", 0, matchid="2", **chat)
     assert state._bus.published == 2
+
+
+def test_game_ended_is_published_once_on_the_first_post_game_update():
+    state, _ = _state([])
+    ended = []
+    state._bus.subscribe(GAME_ENDED_KEY, ended.append)
+    _update(state, "GAME_IN_PROGRESS", 100)
+    for clock in (101, 101, 101):
+        _update(state, "POST_GAME", clock)
+    _update(state, "POST_GAME", 1, matchid="2", provider={"timestamp": 1793779181})
+    assert [(e.payload.matchid, e.payload.timestamp) for e in ended] == [("1", None), ("2", 1793779181)]

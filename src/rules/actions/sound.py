@@ -4,16 +4,25 @@ import asyncio
 import logging
 import random
 from collections.abc import Coroutine
+from dataclasses import dataclass
 from typing import Any
 
 from src.media import resolve
 from src.rules.actions.base import ActionBinding, ActionExecutor, describe
 from src.rules.actions.drop_filter import DropFilter
-from src.rules.bus import Event, EventType
+from src.rules.bus import Event, EventBus, EventPayload, EventType
 from src.rules.config import ActionType, PlaySoundAction
 from src.sound import SoundManager
 
 logger = logging.getLogger(__name__)
+
+CLIP_PLAYED_KEY = "stats:clip_played"  # the bus key every played clip is published under
+
+
+@dataclass(frozen=True)
+class ClipPlayed(EventPayload):
+    file: str  # as in the rule, "media/<name>"
+    rule_id: str
 
 
 class SoundExecutor(ActionExecutor[PlaySoundAction]):
@@ -21,9 +30,10 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
 
     BURST_LIMIT = 3  # this many sounds from one game update are treated as a burst and dropped
 
-    def __init__(self, sound: SoundManager, dump_filter: bool = False) -> None:
+    def __init__(self, sound: SoundManager, bus: EventBus, dump_filter: bool = False) -> None:
         super().__init__()
         self._sound = sound
+        self._bus = bus  # each clip played is published on it, for the stats
         self._dump_filter_enabled = dump_filter
         self._queue: asyncio.Queue[tuple[ActionBinding[PlaySoundAction], Event]] = asyncio.Queue()
         self._filter_settings = (0.0, 0.0)
@@ -80,15 +90,18 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
                     continue
                 logger.info(f"{describe(binding, event)} -> {binding.action.type}")
                 try:
-                    await self._play(binding.action)
+                    if file := await self._play(binding.action):
+                        self._bus.emit(CLIP_PLAYED_KEY, ClipPlayed(file, binding.rule_id))
                 except Exception:
                     # A bad file or audio device error must not kill the worker for the rest of the session
                     logger.exception(f"Sound failed for rule {binding.rule_id!r}")
 
-    async def _play(self, action: PlaySoundAction) -> None:
+    async def _play(self, action: PlaySoundAction) -> str | None:
+        """Play one of the action's clips, picked by weight. Returns its file, or None if it was skipped."""
         clip = random.choices(action.clips, weights=[c.probability for c in action.clips])[0]
         path = resolve(clip.file)
         if not path.is_file():
             logger.warning(f"Sound file not found, skipping: {path}")
-            return
+            return None
         await self._sound.play(str(path), volume=clip.volume / 100)
+        return clip.file

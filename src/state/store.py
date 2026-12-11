@@ -5,7 +5,7 @@ from src.rules.bus import EventBus
 from src.rules.compiler import CompiledRules
 from src.rules.monitor_base import StateSnapshot
 from .abilities import Abilities, parse_abilities
-from .events import EventProcessor
+from .events import GAME_ENDED_KEY, EventProcessor, GameEnded
 from .hero import HeroState, parse_hero
 from .items import Items, parse_items
 from .map import MapState, parse_map
@@ -32,6 +32,7 @@ class GameState:
         self._abilities_logged: bool = False
         self.event_processor = EventProcessor(bus)
         self._events_match_id: str | None = None
+        self._ended_match_id: str | None = None  # GAME_ENDED_KEY already published for this match
 
     @property
     def latest_events(self) -> list[dict]:
@@ -66,6 +67,8 @@ class GameState:
         if game_state == "DOTA_GAMERULES_STATE_PRE_GAME":
             self._update_before_horn(map)
             return
+        if game_state == "DOTA_GAMERULES_STATE_POST_GAME":
+            self._publish_game_ended(map, data.get("provider") or {})
         if game_state != "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS":
             if game_state != self._last_ignored_state:
                 logger.info(f"Ignoring updates: game state is {game_state}")
@@ -83,6 +86,7 @@ class GameState:
         self._log_abilities_once()
         self._bus.game_time = new_map.game_time
         self._bus.clock_time = new_map.clock_time
+        self._bus.match_id = new_map.matchid
         snap = StateSnapshot(
             items=self.items,
             prev_items=self._prev_items,
@@ -103,8 +107,17 @@ class GameState:
         self.map = new_map
         self._bus.game_time = new_map.game_time
         self._bus.clock_time = new_map.clock_time
+        self._bus.match_id = new_map.matchid
         self._compiled_rules.evaluate_before_horn(StateSnapshot(None, None, None, None, None, new_map))
         self._light_arbiter.commit()
+
+    def _publish_game_ended(self, map: dict, provider: dict) -> None:
+        """Publish GAME_ENDED_KEY once per match; post-game lasts about 8-17 updates."""
+        match_id = map.get("matchid")
+        if match_id is None or match_id == self._ended_match_id:
+            return
+        self._ended_match_id = match_id
+        self._bus.emit(GAME_ENDED_KEY, GameEnded(match_id, provider.get("timestamp")))
 
     def set_compiled_rules(self, compiled_rules: CompiledRules) -> None:
         """Swap in freshly compiled rules (config reload). New monitors start with empty state."""
