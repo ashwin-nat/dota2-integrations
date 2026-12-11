@@ -266,6 +266,30 @@ select:focus, input:focus-visible { border-color: var(--gold); box-shadow: 0 0 0
 .rule-toolbar input[type=search] { flex: 1 1 220px; min-width: 0; }
 .rule-toolbar select { flex: 0 1 auto; }
 
+/* Group / sort choices: quiet text until hovered */
+.list-picks { display: flex; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
+.rule-toolbar .list-picks { flex: 1 0 100%; margin-bottom: -10px; }
+.friend-rules .list-picks { margin: -4px 0 4px; }
+.list-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.list-pick select { min-height: 26px; padding: 2px 4px; background: transparent; border-color: transparent; color: var(--text); cursor: pointer; }
+.list-pick select:hover { border-color: var(--line-2); }
+.list-pick option { background: var(--panel); }
+
+/* Foldable groups inside a rule list */
+.rule-group { margin-bottom: 10px; }
+.rule-group > summary, .board[data-tab="friends"] .friend-rules .rule-group > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 34px; margin: 0 0 4px; padding: 2px 4px; cursor: pointer; list-style: none;
+  font: 600 15px "Barlow Condensed", sans-serif; letter-spacing: .04em; color: var(--text);
+}
+.rule-group > summary::-webkit-details-marker { display: none; }
+.rule-group > summary::before { content: "▸"; width: 12px; color: var(--dim); }
+.rule-group[open] > summary::before { content: "▾"; }
+.rule-group > summary:hover .group-name { color: var(--gold-hi); }
+.rule-group .count { color: var(--muted); font-weight: 500; }
+.group-img { width: 40px; height: 23px; border-radius: 2px; background: #0b0e12 center/cover; }
+.group-copy { margin-left: auto; }
+.rule-row .when { color: var(--muted); white-space: nowrap; }
+
 .section-title {
   display: flex; align-items: center; gap: 10px;
   margin: 22px 0 10px;

@@ -180,6 +180,9 @@ class Rule(BaseModel):
     id: str
     monitor: AnyMonitor
     actions: list[AnyAction]
+    # When this rule was last added or changed in the editor (UTC, ISO 8601); None for rules
+    # saved before this was recorded. Only for sorting lists, the engine ignores it.
+    updated: str | None = None
 
     # One action per type: several sounds are variants of one play_sound, several
     # webhooks are endpoints of one webhook, so the editor has one card per kind.
@@ -245,6 +248,14 @@ class RulesConfig(BaseModel):
                     )
                 seen[action.priority] = rule.id
         return self
+
+    def stamp_updated(self, saved: RulesConfig, now: str) -> None:
+        """Set `updated` on rules that are new or differ from `saved`; the rest keep their time."""
+        before = {rule.id: rule for rule in saved.rules}
+        for rule in self.rules:
+            old = before.get(rule.id)
+            same = old is not None and rule.model_dump(exclude={"updated"}) == old.model_dump(exclude={"updated"})
+            rule.updated = old.updated if same else now
 
     def missing_sounds(self) -> list[tuple[str, str]]:
         """(rule id, file) for every sound file that isn't on disk."""

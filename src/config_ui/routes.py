@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -59,6 +60,11 @@ def setup_config_ui(
         except ValidationError as e:
             errors = [{"loc": list(err["loc"]), "msg": err["msg"].removeprefix("Value error, ")} for err in e.errors()]
             return web.json_response({"ok": False, "errors": errors}, status=422)
+        try:
+            config.stamp_updated(RulesConfig.load(rules_path, allow_missing_sounds=True), datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        except ValueError as e:
+            # rules.json on disk is broken and about to be replaced: there is nothing to compare with
+            logger.warning(f"Could not tell which rules changed: {e}")
         rules_path.write_text(json.dumps(config.model_dump(mode="json"), indent=4))
         restart_required = reload(config)
         sharing.publish_safely()

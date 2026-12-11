@@ -84,7 +84,7 @@ const S = {
   ruleQuery: "",
   ruleKind: "",       // All rules filters: "" | item | ability | game | reminder
   ruleAction: "",     // "" | play_sound | light | webhook | missing
-  ruleSort: "default",
+  listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
   onlyDiff: true,     // Friends tab: hide rules identical to yours
   sharing: null,      // /api/sharing: folder, name, friends' rules and clips
   join: null,         // joining a shared folder from its link: { link, name, status }
@@ -142,6 +142,7 @@ async function api(path, opts = {}) {
 }
 
 async function loadAll() {
+  S.listPrefs = loadListPrefs();
   const [config, media, board, info, buffs] = await Promise.all([
     api("/api/config"), api("/api/media"), api("/api/soundboard"), api("/api/info"),
     api("/ui/static/permanent_buffs.json").catch(() => []),
@@ -712,7 +713,9 @@ function slot({ img, label, cost, cls = "", count = 0, selected, onclick, title,
 
 const RULE_KINDS = [["", "All triggers"], ["item", "Items"], ["ability", "Abilities"], ["game", "Game events"], ["buff", "Permanent buffs"], ["reminder", "Reminders"]];
 const RULE_ACTIONS = [["", "Any action"], ["play_sound", "Plays a sound"], ["light", "Sets a light"], ["webhook", "Calls a webhook"], ["missing", "Missing sound file"]];
-const RULE_SORTS = [["default", "File order"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["kind", "Trigger type"], ["actions", "Most actions"]];
+const RULE_SORTS = [["default", "File order"], ["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["actions", "Most actions"]];
+const FRIEND_SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["new", "New to you first"], ["name", "Name A–Z"]];
+const RULE_GROUPS = [["hero", "By hero & type"], ["type", "By type"], ["none", "No groups"]];
 
 const ruleKind = (m) => (["item", "blink", "midas"].includes(m.type) ? "item" : m.type === "ability" ? "ability" : m.type === "hero_buff" ? "buff" : isReminder(m) ? "reminder" : "game");
 
@@ -727,15 +730,81 @@ function visibleRules() {
     const text = [r.id, d.title, d.sub, ...r.actions.flatMap((a) => (a.type === "play_sound" ? a.clips.map((c) => fileName(c.file)) : a.type === "webhook" ? a.endpoints.map((e) => e.url) : []))];
     return text.some((t) => t && t.toLowerCase().includes(q));
   });
+  return sortRules(rules, S.listPrefs.ruleSort);
+}
+
+// Newest = latest saved change. Rules from before changes were timed count as older, in file
+// order (new rules are added at the end of the file).
+function sortRules(rules, sort) {
   const title = (r) => describeTrigger(r.monitor).title.toLowerCase();
-  const order = { item: 0, ability: 1, game: 2, buff: 3, reminder: 4 };
+  const pos = new Map(rules.map((r, i) => [r, i]));
+  const newest = (a, b) => (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0) || pos.get(b) - pos.get(a);
   const sorts = {
+    newest,
+    oldest: (a, b) => newest(b, a),
+    new: (a, b) => haveRule(a) - haveRule(b) || newest(a, b),
     name: (a, b) => title(a).localeCompare(title(b)),
     "name-desc": (a, b) => title(b).localeCompare(title(a)),
-    kind: (a, b) => order[ruleKind(a.monitor)] - order[ruleKind(b.monitor)] || title(a).localeCompare(title(b)),
     actions: (a, b) => activeActions(b).length - activeActions(a).length || title(a).localeCompare(title(b)),
   };
-  return sorts[S.ruleSort] ? [...rules].sort(sorts[S.ruleSort]) : rules;
+  return sorts[sort] ? [...rules].sort(sorts[sort]) : rules;
+}
+
+const KIND_GROUPS = { item: ["Items", 0], game: ["Game events", 1], buff: ["Permanent buffs", 2], reminder: ["Reminders", 3], ability: ["Heroes", 4] };
+
+// Rules (already sorted) as [{ key, name, img, rules }]. Sorted by time, the group holding the
+// first rule comes first, so a hero someone just made rules for is on top; otherwise the few
+// non-hero groups come first (they'd be lost below 100 heroes), then heroes A–Z.
+function groupRules(rules, mode, sort) {
+  if (mode === "none") return [{ key: "all", rules }];
+  const groups = new Map();
+  for (const r of rules) {
+    const kind = ruleKind(r.monitor);
+    const hero = mode === "hero" && kind === "ability" ? lookup.abilities.get(r.monitor.target)?.hero : null;
+    const [name, rank] = KIND_GROUPS[kind];
+    const key = hero ? `hero:${hero.key}` : kind;
+    if (!groups.has(key)) groups.set(key, { key, rank: mode === "hero" && kind === "ability" && !hero ? rank + 1 : rank, name: hero ? hero.name : mode === "hero" && kind === "ability" ? "Other abilities" : name, img: hero ? heroImg(hero.key) : null, rules: [] });
+    groups.get(key).rules.push(r);
+  }
+  const list = [...groups.values()];
+  return ["newest", "oldest", "new"].includes(sort) ? list : list.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+}
+
+const closedGroups = new Set(); // groups the user folded, so a re-render doesn't unfold them
+
+// One list of rules, split into foldable groups. `extra(group)` adds something to a group's heading.
+function ruleGroups(id, rules, mode, sort, row, extra) {
+  return groupRules(rules, mode, sort).map((g) => {
+    const list = h("div", { class: "rule-list" }, g.rules.map(row));
+    if (mode === "none") return list;
+    const key = `${id}|${g.key}`;
+    return h("details", { class: "rule-group", open: !closedGroups.has(key),
+      ontoggle: (e) => { if (e.target.open) closedGroups.delete(key); else closedGroups.add(key); } },
+    h("summary", {},
+      g.img ? h("span", { class: "group-img", style: { backgroundImage: `url("${g.img}")` } }) : null,
+      h("span", { class: "group-name" }, g.name), h("span", { class: "count" }, g.rules.length), extra?.(g)),
+    list);
+  });
+}
+
+// Group and sort choices, remembered in this browser
+const LIST_PREFS_KEY = "soundbo.lists";
+function loadListPrefs() {
+  const prefs = { ruleGroup: "hero", ruleSort: "name", friendGroup: "hero", friendSort: "newest" };
+  const options = { ruleGroup: RULE_GROUPS, ruleSort: RULE_SORTS, friendGroup: RULE_GROUPS, friendSort: FRIEND_SORTS };
+  try {
+    const saved = JSON.parse(localStorage.getItem(LIST_PREFS_KEY)) || {};
+    for (const key of Object.keys(prefs)) if (options[key].some(([v]) => v === saved[key])) prefs[key] = saved[key];
+  } catch { /* storage unavailable */ }
+  return prefs;
+}
+function listPick(key, options, label) {
+  return h("label", { class: "list-pick" }, label,
+    h("select", { "aria-label": label, onchange: (e) => {
+      S.listPrefs[key] = e.target.value;
+      try { localStorage.setItem(LIST_PREFS_KEY, JSON.stringify(S.listPrefs)); } catch { /* storage unavailable */ }
+      render();
+    } }, options.map(([v, text]) => h("option", { value: v, selected: S.listPrefs[key] === v }, text))));
 }
 
 function ruleToolbar() {
@@ -750,8 +819,8 @@ function ruleToolbar() {
   return h("div", { class: "rule-toolbar" }, search,
     pick("ruleKind", RULE_KINDS, "Filter by trigger"),
     pick("ruleAction", RULE_ACTIONS, "Filter by action"),
-    pick("ruleSort", RULE_SORTS, "Sort rules"),
-    filtered ? h("button", { class: "btn btn-sm", onclick: () => { S.ruleQuery = S.ruleKind = S.ruleAction = ""; render(); } }, "Clear") : null);
+    filtered ? h("button", { class: "btn btn-sm", onclick: () => { S.ruleQuery = S.ruleKind = S.ruleAction = ""; render(); } }, "Clear") : null,
+    h("div", { class: "list-picks" }, listPick("ruleGroup", RULE_GROUPS, "Group"), listPick("ruleSort", RULE_SORTS, "Sort")));
 }
 
 // One chip per sound; a rule with several shows each one's odds
@@ -786,16 +855,16 @@ function renderRules() {
   const rules = visibleRules();
   const live = rules.filter((r) => activeActions(r).length);
   const idle = rules.filter((r) => !activeActions(r).length);
-  const row = ruleRow;
+  const list = (id, some) => ruleGroups(id, some, S.listPrefs.ruleGroup, S.listPrefs.ruleSort, ruleRow);
   return [
     h("div", { class: "board-head" }, h("h1", {}, "All rules")),
     h("p", { class: "hint" }, "Every trigger that does something. Click one to edit it, or browse Items, Heroes and Game events to add new ones."),
     ruleToolbar(),
     !rules.length ? h("p", { class: "hint" }, S.config.rules.length ? "No rules match." : "No rules yet.") : null,
     live.length ? h("div", { class: "section-title" }, "Active", h("span", { class: "count" }, live.length)) : null,
-    live.length ? h("div", { class: "rule-list" }, live.map(row)) : null,
+    ...(live.length ? list("live", live) : []),
     idle.length ? h("div", { class: "section-title" }, "Doing nothing yet", h("span", { class: "count" }, idle.length)) : null,
-    idle.length ? h("div", { class: "rule-list" }, idle.map(row)) : null,
+    ...(idle.length ? list("idle", idle) : []),
   ];
 }
 
@@ -1874,7 +1943,7 @@ function renderFriend(f) {
     return h("div", { class: "rule-row friend-rule" },
       h("span", { class: `thumb ${d.square ? "square" : ""}`, style: d.img ? { backgroundImage: `url("${d.img}")` } : null }, d.glyph || ""),
       h("span", { class: "trig" }, h("div", { class: "t" }, d.title),
-        h("div", { class: "s" }, clash ? `You already have: ${clashingRules(r).flatMap((m) => soundClips(m).map((c) => fileName(c.file))).join(", ")}` : d.sub)),
+        h("div", { class: "s" }, clash ? `You already have: ${clashingRules(r).flatMap((m) => soundClips(m).map((c) => fileName(c.file))).join(", ")}` : d.sub, r.updated ? h("span", { class: "when", title: new Date(r.updated).toLocaleString() }, ` · ${ago(r.updated)}`) : null)),
       h("span", { class: "acts" }, r.actions.flatMap((a) => {
         const off = a.enabled === false ? "off" : "";
         if (a.type === "play_sound") return soundChips(a);
@@ -1885,6 +1954,12 @@ function renderFriend(f) {
           h("button", { class: "btn btn-sm", disabled: broken, title: why || "Use their sound instead of yours (your lights stay)", onclick: () => copyFriendRules(f, [r], { replace: true }) }, icon("swap"), "Replace mine"),
           h("button", { class: "btn btn-sm btn-ghost", disabled: broken, title: why || "Keep yours and add theirs as a variant; one is picked at random", onclick: () => copyFriendRules(f, [r], { merge: true }) }, icon("plus"), "Add as variant"))
         : h("button", { class: "btn btn-sm", disabled: broken, title: why, onclick: () => copyFriendRules(f, [r]) }, icon("copy"), "Copy"));
+  };
+  // Copies what "Copy new" would, for one hero or type
+  const copyGroup = (g) => {
+    const some = g.rules.filter((r) => fresh.includes(r));
+    return some.length ? h("button", { class: "btn btn-sm group-copy", title: `Copy ${plural(some.length, "rule")} you don't have yet from ${g.name}`,
+      onclick: (e) => { e.preventDefault(); copyFriendRules(f, some); } }, icon("copy"), some.length === 1 ? "Copy 1" : `Copy all ${some.length}`) : null;
   };
   const diff = h("label", { class: "toggle", title: "Hide rules where you already have the same sound on the same trigger (volume is ignored)" },
     h("input", { type: "checkbox", checked: S.onlyDiff, onchange: (e) => { S.onlyDiff = e.target.checked; render(); } }),
@@ -1903,7 +1978,8 @@ function renderFriend(f) {
       : !shown.length ? h("p", { class: "hint" }, "No differences: you have a sound for every trigger they do.")
       : h("details", { class: "friend-rules", open: rulesOpen.get(f.key) ?? shown.length <= 6, ontoggle: (e) => rulesOpen.set(f.key, e.target.open) },
         h("summary", {}, (isPack ? "Rules in this pack" : "Their rules") + (shown.length < f.rules.length ? ` (${shown.length} different)` : "")),
-        h("div", { class: "rule-list" }, shown.map(row))));
+        h("div", { class: "list-picks" }, listPick("friendGroup", RULE_GROUPS, "Group"), listPick("friendSort", FRIEND_SORTS, "Sort")),
+        ...ruleGroups(f.key, sortRules(shown, S.listPrefs.friendSort), S.listPrefs.friendGroup, S.listPrefs.friendSort, row, copyGroup)));
 }
 
 async function turnOffSharing() {

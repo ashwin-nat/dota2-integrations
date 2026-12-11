@@ -93,3 +93,25 @@ def test_webhook_several_endpoints_validated_each():
         RulesConfig.model_validate(_with_actions({"type": "webhook", "endpoints": [ok, {"url": "http://h/b", "api_key": "k"}]}))
     with pytest.raises(ValidationError):
         RulesConfig.model_validate(_with_actions({"type": "webhook", "endpoints": []}))
+
+
+def test_saving_stamps_only_new_and_changed_rules():
+    saved = RulesConfig.model_validate({"rules": [
+        {**_rule("same"), "updated": "2026-01-01T00:00:00+00:00"},
+        {**_rule("edited"), "updated": "2026-01-01T00:00:00+00:00"},
+        _rule("untimed"),
+    ]})
+    config = RulesConfig.model_validate({"rules": [
+        # A stale or copied time from the editor doesn't count
+        {**_rule("same"), "updated": "2020-01-01T00:00:00+00:00"},
+        _rule("edited", event="COOLDOWN_STARTED"),
+        _rule("untimed"),
+        {**_rule("Friend/new"), "updated": "2020-01-01T00:00:00+00:00"},
+    ]})
+    config.stamp_updated(saved, "2026-12-11T00:00:00+00:00")
+    assert {r.id: r.updated for r in config.rules} == {
+        "same": "2026-01-01T00:00:00+00:00",
+        "edited": "2026-12-11T00:00:00+00:00",
+        "untimed": None,
+        "Friend/new": "2026-12-11T00:00:00+00:00",
+    }
