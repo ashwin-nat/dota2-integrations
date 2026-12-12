@@ -6,6 +6,7 @@ from src.rules.actions import LightExecutor, SoundExecutor, WebhookExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType
 from src.rules.monitor_base import StateSnapshot, StatefulMonitor
+from src.state.items import parse_items
 
 
 class FakeArbiter:
@@ -653,6 +654,16 @@ def test_a_short_item_cooldown_that_is_not_a_use_does_not_fire():
 def test_an_item_that_stays_ready_never_fires():
     frames = [_item_frame("item_power_treads", 0, 0) for _ in range(5)]
     assert _item_uses("item_power_treads", frames) == 0
+
+
+def test_item_lookup_matches_a_seasonal_tag():
+    # Some seasons item names carry a tag (item_dc_boots_of_bearing); rules keep the base name.
+
+    data = {"slot0": {"name": "item_dc_boots_of_bearing", "purchaser": 0, "item_level": 1,
+                      "can_cast": True, "cooldown": 0, "max_cooldown": 0, "passive": False}}
+    items = parse_items(data)
+    assert items.find("item_boots_of_bearing").slot_id == "slot0"
+    assert items.find("item_dc_boots_of_bearing") is None
 
 
 def test_ability_lookup_matches_a_seasonal_suffix():
