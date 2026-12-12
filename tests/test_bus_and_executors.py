@@ -2,6 +2,7 @@ import asyncio
 
 from src.lighting.arbiter import MAP_PRIORITY
 from src.rules.actions import ActionBinding, LightExecutor, SoundExecutor
+from src.rules.actions.sound import CLIP_PLAYED_KEY, ClipPlayed
 from src.rules.bus import Event, EventBus, EventType
 from src.rules.config import LightAction, PlaySoundAction
 from src.rules.monitor_config import MonitorType
@@ -108,15 +109,29 @@ def test_sound_executor_plays_below_burst_limit_and_ignores_ended(tmp_path):
     clip = tmp_path / "x.mp3"
     clip.touch()
     sound = FakeSound()
-    ex = SoundExecutor(sound)
+    ex = SoundExecutor(sound, EventBus())
     ex.register("k", _sound("r1", str(clip)))
     asyncio.run(_run_drain(ex, [Event("k", EventType.STARTED, 1, 1), Event("k", EventType.ENDED, 2, 2)]))
     assert sound.played == [str(clip)]
 
 
+def test_sound_executor_publishes_each_clip_it_plays(tmp_path):
+    clip = tmp_path / "x.mp3"
+    clip.touch()
+    bus = EventBus()
+    bus.match_id = "42"
+    played = []
+    bus.subscribe(CLIP_PLAYED_KEY, played.append)
+    ex = SoundExecutor(FakeSound(), bus)
+    ex.register("k", _sound("r1", str(clip)))
+    ex.register("gone", _sound("r2", str(tmp_path / "gone.mp3")))
+    asyncio.run(_run_drain(ex, [Event("k", EventType.STARTED, 1, 1), Event("gone", EventType.STARTED, 1, 1)]))
+    assert [(e.payload, e.match_id) for e in played] == [(ClipPlayed(str(clip), "r1"), "42")]
+
+
 def test_sound_executor_skips_a_missing_file(tmp_path):
     sound = FakeSound()
-    ex = SoundExecutor(sound)
+    ex = SoundExecutor(sound, EventBus())
     ex.register("k", _sound("r1", str(tmp_path / "gone.mp3")))
     asyncio.run(_run_drain(ex, [Event("k", EventType.STARTED, 1, 1)]))
     assert sound.played == []
@@ -124,7 +139,7 @@ def test_sound_executor_skips_a_missing_file(tmp_path):
 
 def test_sound_executor_drops_burst():
     sound = FakeSound()
-    ex = SoundExecutor(sound)
+    ex = SoundExecutor(sound, EventBus())
     for i in range(3):
         ex.register("k", _sound(f"r{i}"))
     asyncio.run(_run_drain(ex, [Event("k", EventType.STARTED, 1, 1)]))
@@ -142,7 +157,7 @@ def test_sound_worker_survives_a_failing_play(tmp_path):
             await super().play(file, volume)
 
     sound = Flaky()
-    ex = SoundExecutor(sound)
+    ex = SoundExecutor(sound, EventBus())
     ex.register("k", _sound("r1", str(clip)))
 
     async def scenario():

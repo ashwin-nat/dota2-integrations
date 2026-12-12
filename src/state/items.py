@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Generator, Literal
 
+from src.state.abilities import _strip_tag_from_name
+
 
 @dataclass(frozen=True)
 class BaseItem:
@@ -112,12 +114,14 @@ class Items:
         yield self._teleport0
 
 def _parse_slot(slot_id: str, data: dict) -> BaseItem:
-    if data.get("name") == "empty":
+    # Dota tags names in some seasons (`item_dc_boots_of_bearing`); rules use the plain name.
+    name = _strip_tag_from_name(data.get("name", ""))
+    if name == "empty":
         return EmptyItem(slot_id=slot_id)
     if "can_cast" not in data:
         return PassiveItem(
             slot_id=slot_id,
-            name=data["name"],
+            name=name,
             purchaser=data["purchaser"],
             item_level=data["item_level"],
             passive=data["passive"],
@@ -125,7 +129,7 @@ def _parse_slot(slot_id: str, data: dict) -> BaseItem:
     if "ability_charges" in data:
         return MultiChargeItem(
             slot_id=slot_id,
-            name=data["name"],
+            name=name,
             purchaser=data["purchaser"],
             item_level=data["item_level"],
             can_cast=data["can_cast"],
@@ -141,7 +145,7 @@ def _parse_slot(slot_id: str, data: dict) -> BaseItem:
     if "item_charges" in data:
         return SingleChargeItem(
             slot_id=slot_id,
-            name=data["name"],
+            name=name,
             purchaser=data["purchaser"],
             item_level=data["item_level"],
             can_cast=data["can_cast"],
@@ -153,7 +157,7 @@ def _parse_slot(slot_id: str, data: dict) -> BaseItem:
         )
     return NoChargeItem(
         slot_id=slot_id,
-        name=data["name"],
+        name=name,
         purchaser=data["purchaser"],
         item_level=data["item_level"],
         can_cast=data["can_cast"],

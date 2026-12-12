@@ -14,12 +14,14 @@ from src import osutil, sharing
 from src.config_ui.catalog import load_catalog
 from src.config_ui.pack_routes import setup_packs
 from src.config_ui.sharing_routes import setup_sharing
+from src.config_ui.stats_routes import setup_stats
 from src.config_ui.files import AUDIO_EXTENSIONS, safe_filename
 from src.recorder import RECORDINGS_DIR
 from src.media import media_dir, media_ref, resolve, unique_path
 from src.config_ui.soundboard import setup_soundboard
 from src.rules.config import RulesConfig
 from src.sound import SoundManager
+from src.stats import StatsStore
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ def setup_config_ui(
     rules_path: Path,
     reload: ReloadFn,
     sound: SoundManager,
+    stats_store: StatsStore,
     shutdown: Callable[[], None] | None = None,
     recording: bool = False,
     on_packs_change: Callable[[], None] = lambda: None,
@@ -179,6 +182,7 @@ def setup_config_ui(
     setup_soundboard(app, sound, rules_path, reload)
     setup_sharing(app, rules_path, reload)
     setup_packs(app, on_packs_change)
+    setup_stats(app, stats_store)
 
     @routes.get("/media/{name}")
     async def serve_media(request: web.Request) -> web.StreamResponse:

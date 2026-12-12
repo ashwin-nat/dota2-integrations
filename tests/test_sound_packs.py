@@ -10,7 +10,7 @@ from src import media, sharing, sound_packs
 from src.config_ui.pack_routes import setup_packs
 from src.rules.actions import SoundExecutor
 from src.rules.actions.base import ActionBinding
-from src.rules.bus import Event, EventType
+from src.rules.bus import Event, EventBus, EventType
 from src.rules.config import PlaySoundAction
 from src.rules.monitor_config import MonitorType
 from src.sound_packs import PackError, SoundPack
@@ -172,7 +172,7 @@ def _action(**clips):
 def _executor(home, action):
     for clip in action.clips:
         media.resolve(clip.file).write_bytes(b"x")
-    executor = SoundExecutor(FakeSound())
+    executor = SoundExecutor(FakeSound(), EventBus())
     executor.register("r", ActionBinding("r", MonitorType.HERO, "HERO_KILLED", action))
     return executor
 
@@ -217,7 +217,7 @@ async def test_switched_off_while_queued(home):
     action = _action(a=100)
     executor = _executor(home, action)
     executor.set_muted(frozenset({"media/a.mp3"}))
-    await executor._play(action)
+    assert await executor._play(action) is None  # None: not counted as played in the stats
     assert executor._sound.played == []
 
 

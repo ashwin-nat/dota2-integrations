@@ -32,6 +32,14 @@ def test_only_the_delta_is_emitted():
     assert got[1].channel is ChatChannel.ALL
 
 
+def test_new_events_in_one_frame_come_out_oldest_first():
+    # The game lists events newest first (recordings/luna_ad.jsonl: two "b"s a second apart, in one frame)
+    proc, got = _collect()
+    proc.process([_chat(110, "a")])
+    proc.process([_chat(112, "c"), _chat(111, "b"), _chat(110, "a")])
+    assert [m.message for m in got] == ["a", "b", "c"]
+
+
 def test_identical_message_repeated_is_new():
     proc, got = _collect()
     proc.process([_chat(110, "gg")])

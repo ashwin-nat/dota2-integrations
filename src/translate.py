@@ -4,7 +4,8 @@ Language detection is `lingua`; translation is CTranslate2 running the Argos Tra
 The Argos *library* is not used (it pulls in torch), only its model packages. A `<lang>->en` package is
 ~150 MB, so it is downloaded the first time that language shows up in chat and kept in `translate_models/`.
 
-`ChatTranslator.on_chat` is the one bus subscriber for chat: it logs the message, then only queues; `run()` is the worker that does the work.
+`ChatTranslator.on_chat` logs each chat message, then only queues; `run()` is the worker that does the work.
+(`UseStats.on_chat` in src/stats.py also subscribes, to keep the match's chat.)
 """
 from __future__ import annotations
 

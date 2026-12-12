@@ -27,6 +27,7 @@ class Event:
     clock_time: int | None
     payload: EventPayload | None = None  # parsed data for events that carry some (e.g. a chat message)
     initial: bool = False  # from a monitor's first update, so the state was already true; nothing just happened
+    match_id: str | None = None  # the match being played when it was published
 
 
 Handler = Callable[[Event], None]  # plain function: must not block or await
@@ -39,9 +40,10 @@ class EventBus:
         """`history_size` > 0 keeps that many recent events for debugging (--debug); 0 keeps none."""
         self._subscribers: dict[str, list[Handler]] = {}
         self._persistent: dict[str, list[Handler]] = {}  # survive reset(), for app-level subscribers
-        # Stamped onto events; GameState sets both on each update, before monitors run.
+        # Stamped onto events; GameState sets these on each update, before monitors run.
         self.game_time: int | None = None
         self.clock_time: int | None = None  # negative before the horn
+        self.match_id: str | None = None
         self.initial = False  # set by Monitor.run while a monitor handles its first update
         self.published = 0  # total events published
         self.history: deque[Event] | None = deque(maxlen=history_size) if history_size > 0 else None
@@ -66,7 +68,7 @@ class EventBus:
         self._publish(key, EventType.ENDED)
 
     def _publish(self, key: str, type_: EventType, payload: EventPayload | None = None) -> None:
-        event = Event(key, type_, self.game_time, self.clock_time, payload, self.initial)
+        event = Event(key, type_, self.game_time, self.clock_time, payload, self.initial, self.match_id)
         self.published += 1
         if self.history is not None:
             self.history.append(event)
