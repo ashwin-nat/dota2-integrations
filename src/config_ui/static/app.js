@@ -3357,7 +3357,8 @@ function liveParts() {
   if (m.sounds?.length) main({ name: "sounds", data: [m.sounds, names, m.sounds.map((s) => liveRule(s[2])?.monitor)], build: () => liveSounds(m.sounds) });
   if (m.history.length > 1) main({ name: "chart", data: m.history, build: () => liveChart(m.history) });
   if (m.items.length) main({ name: "items", data: [m.items, names], build: () => liveItems(m.items) });
-  if (GOLD_SOURCES.some(([key]) => player[key])) main({ name: "gold", data: GOLD_SOURCES.map(([key]) => player[key]), build: () => liveGold(player) });
+  const gold = goldSources(player);
+  if (gold.length) main({ name: "gold", data: gold, build: () => liveBars("Where your gold came from", gold) });
   if (Object.keys(player.kill_list || {}).length) main({ name: "kills", data: [player.kill_list, S.statsPlayers.get(map.matchid), names], build: () => liveKills(m) });
   for (let k of STAT_KINDS) {
     const counts = statTotals([m], k.kind);
@@ -3472,7 +3473,7 @@ function liveTiles(p, map, m, e) {
   liveTile("LH / DN", [againstExpected(p.last_hits, e?.lh), " / ", againstExpected(p.denies, e?.dn)], e && `expected ${e.lh} / ${e.dn}`),
   liveTile("Gold per minute", againstExpected(p.gpm, e?.gpm), e && `expected ${e.gpm.toLocaleString()}`),
   liveTile("XP per minute", againstExpected(p.xpm, e?.xpm), e && `expected ${e.xpm.toLocaleString()}`),
-  statTile("Gold", p.gold),
+  liveTile("Gold", (p.gold ?? 0).toLocaleString(), p.gold_reliable != null && `${p.gold_reliable.toLocaleString()} reliable, ${(p.gold_unreliable ?? 0).toLocaleString()} unreliable`),
   statTile("Kill streak", p.kill_streak ?? 0), statTile("Kill participation", `${involved}%`),
   STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
 }
@@ -3500,8 +3501,11 @@ function liveSounds(sounds) {
     })));
 }
 
-const GOLD_SOURCES = [["gold_from_creep_kills", "Creeps"], ["gold_from_hero_kills", "Hero kills"], ["gold_from_income", "Passive income"],
-  ["gold_from_shared", "Shared by team"], ["gold_from_summon_kills", "Summons"]];
+// gold_from_hero_kills includes gold_from_shared (the part split between everyone near the kill), so take it out
+const GOLD_SOURCES = [["Creeps", (p) => p.gold_from_creep_kills], ["Passive income", (p) => p.gold_from_income],
+  ["Hero kills, your last hits", (p) => p.gold_from_hero_kills - (p.gold_from_shared || 0)], ["Hero kills, shared", (p) => p.gold_from_shared],
+  ["Summons", (p) => p.gold_from_summon_kills]];
+const goldSources = (p) => GOLD_SOURCES.map(([name, gold]) => ({ name, n: gold(p) || 0 })).filter((r) => r.n > 0).sort((a, b) => b.n - a.n);
 
 const liveBars = (title, rows) => h("section", { class: "stat-panel" },
   h("div", { class: "stat-panel-head" }, h("h2", {}, title)),
@@ -3510,8 +3514,6 @@ const liveBars = (title, rows) => h("section", { class: "stat-panel" },
     h("span", { class: "stat-bar" }, h("span", { class: "stat-fill", style: { width: `${(n / Math.max(...rows.map((r) => r.n))) * 100}%` } })),
     h("span", { class: "stat-n" }, n.toLocaleString())))));
 
-const liveGold = (p) => liveBars("Where your gold came from",
-  GOLD_SOURCES.map(([key, name]) => ({ name, n: p[key] || 0 })).filter((r) => r.n).sort((a, b) => b.n - a.n));
 
 // { victimid_7: 2 }: the number is the player id, as in the chat
 const liveKills = (m) => liveBars("Who you killed", Object.entries(m.player.kill_list).map(([key, n]) => {
