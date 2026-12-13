@@ -88,6 +88,8 @@ const S = {
   ruleAction: "",     // "" | play_sound | light | webhook | missing
   listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
   packs: [],          // sound packs, yours and friends' merged (saved immediately, see src/sound_packs.py)
+  packsByRule: false, // whether the running app knows packs of rules (an older one only knows sounds)
+  picking: null,      // ids of the rules ticked in All rules for a pack, while selecting
   packOpen: null,     // Sound packs tab: key of the pack being viewed
   onlyDiff: true,     // Friends tab: hide rules identical to yours
   sharing: null,      // /api/sharing: folder, name, friends' rules and clips
@@ -420,6 +422,8 @@ async function pushOnce() {
     merge(body, saved);
     S.saved = JSON.stringify(saved);
     S.version = res.version;
+    // Which rules a pack covers may have changed
+    if (S.packs.length) loadPacks().then(() => { if (["rules", "packs"].includes(S.tab)) render(); });
     if (res.restart_required && !same(was.lighting, saved.lighting)) toast("Saved. Restart the app for the lighting change to apply.", "ok");
     return more;
   }
@@ -865,27 +869,63 @@ $("#tabs").addEventListener("click", (e) => {
 });
 
 // ---- Sound packs ----
-// Named lists of sounds that can be switched off, only for you. Saved at once, separately from the rules.
+// A pack is a set of your rules (trigger and sounds) that can be switched off, only for you. Saved at
+// once, separately from the rules. The app works out which of your rules each pack covers (`members`).
 
 const packsOf = new Map(); // sound file -> the packs it is in
+const packMembers = new Map(); // rule id -> [{ pack, file, mine, by }], one per sound of it in a pack
+const friendPacks = new Map(); // "friend|rule id" -> packs that friend has the rule in
 
-function setPacks(packs) {
+function setPacks({ packs, by_rule }) {
   S.packs = packs;
-  packsOf.clear();
-  for (const p of packs) for (const s of p.sounds) packsOf.set(s.file, [...(packsOf.get(s.file) || []), p]);
+  S.packsByRule = !!by_rule;
+  for (const map of [packsOf, packMembers, friendPacks]) map.clear();
+  const put = (map, key, v) => { if (!map.has(key)) map.set(key, []); if (!map.get(key).includes(v)) map.get(key).push(v); };
+  for (const p of packs) {
+    p.members ||= [];
+    p.triggers ||= [];
+    for (const s of p.sounds) put(packsOf, s.file, p);
+    for (const m of p.members) put(packMembers, m.rule, { pack: p, ...m });
+    for (const t of p.triggers) put(friendPacks, `${t.by}|${t.id}`, p);
+    const inRules = new Set([...p.members.map((m) => m.file), ...p.triggers.flatMap((t) => t.files)]);
+    p.loose = p.sounds.filter((s) => !inRules.has(s.file)); // sounds no rule in it plays
+  }
   renderPacksMenu();
 }
 async function loadPacks() {
-  try { setPacks((await api("/api/sound-packs")).packs); } catch { /* an older app still running: no packs */ }
+  try { setPacks(await api("/api/sound-packs")); } catch { /* an older app still running: no packs */ }
 }
-const packCall = async (method, path, body) => setPacks((await api(`/api/sound-packs${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).packs);
+async function packCall(method, path, body) {
+  if (!S.packsByRule) throw new Error("quit Soundbo and open it again first, it was updated");
+  setPacks(await api(`/api/sound-packs${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+}
 
 const packLabel = (p) => `${p.emoji || "❖"} ${p.name}`;
-// Names of the switched-off packs a sound is in
-const packsOff = (file) => (packsOf.get(file) || []).filter((p) => !p.on).map((p) => p.name);
-const packsOfRule = (r) => [...new Set(soundClips(r).flatMap((c) => packsOf.get(c.file) || []))];
-const packRules = (p) => S.config.rules.filter((r) => packsOfRule(r).includes(p));
-const mySounds = (p) => p.sounds.filter((s) => s.mine).map((s) => s.file);
+const membersOf = (r) => packMembers.get(r.id) || [];
+const packRules = (p) => S.config.rules.filter((r) => membersOf(r).some((m) => m.pack === p));
+// The packs a rule is in. For a friend's rule: where they put it, else where you have the same one
+function packsOfRule(r, friend) {
+  if (!friend) return [...new Set(membersOf(r).map((m) => m.pack))];
+  const theirs = friendPacks.get(`${friend}|${r.id}`);
+  if (theirs) return theirs;
+  const files = soundClips(r).map((c) => c.file);
+  const same = S.config.rules.filter((x) => packMembers.has(x.id) && sameMonitor(x.monitor, r.monitor));
+  return S.packs.filter((p) => same.some((x) => membersOf(x).some((m) => m.pack === p && files.includes(m.file))) || p.loose.some((s) => files.includes(s.file)));
+}
+
+// Your share of a pack, to change and save: rule id -> its sounds in the pack, and the loose sounds
+function myShare(p) {
+  const rules = new Map(), mine = (p?.members || []).filter((m) => m.mine);
+  for (const m of mine) rules.set(m.rule, (rules.get(m.rule) || new Set()).add(m.file));
+  const played = new Set(mine.map((m) => m.file));
+  return { rules, loose: new Set((p?.sounds || []).filter((s) => s.mine && !played.has(s.file)).map((s) => s.file)) };
+}
+async function saveShare(p, { rules, loose }, name = p.name, emoji = p.emoji) {
+  if (S.config && isDirty()) await save(); // the app has to know the rules first
+  await packCall("PUT", "", { name, emoji, files: [...loose], old_key: p?.mine ? p.key : null,
+    rules: [...rules].filter(([, files]) => files.size).map(([id, files]) => ({ id, files: [...files] })) });
+  return name.trim().split(/\s+/).join(" ").toLowerCase();
+}
 
 function packSwitch(p) {
   return h("label", { class: "toggle", title: p.on ? `Switch off ${p.name}, just for you` : `Switch on ${p.name}`, onclick: (e) => e.stopPropagation() },
@@ -921,164 +961,214 @@ function renderPacks() {
     onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.currentTarget.click(); } } },
   h("span", { class: "pack-emoji" }, p.emoji || "❖"),
   h("span", { class: "pack-text" }, h("div", { class: "t" }, p.name),
-    h("div", { class: "s" }, `${plural(p.sounds.length, "sound")} · ${plural(packRules(p).length, "rule")}${S.sharing?.enabled ? ` · by ${packPeople(p)}` : ""}`)),
+    h("div", { class: "s" }, `${plural(packRules(p).length, "rule")} · ${plural(p.sounds.length, "sound")}${S.sharing?.enabled ? ` · by ${packPeople(p)}` : ""}`)),
   packSwitch(p));
   return [
     h("div", { class: "board-head" }, h("h1", {}, "Sound packs"),
       h("button", { class: "btn btn-gold btn-sm", onclick: () => openPackEditor() }, icon("plus"), "New pack")),
-    h("p", { class: "hint" }, "Group sounds that belong together, then switch a whole pack on or off.",
+    h("p", { class: "hint" }, "Group rules that belong together, like a theme or a hero, then switch them on or off as one.",
       S.sharing?.enabled ? " Friends see the packs you make; switching one only affects you." : ""),
     S.packs.length ? h("div", { class: "pack-grid" }, S.packs.map(card))
-      : h("p", { class: "hint sb-empty" }, "No packs yet. Make one and pick the sounds that go in it."),
+      : h("p", { class: "hint sb-empty" }, "No packs yet. Pick one of the ideas below, or make your own from the rules you have."),
+    ...renderPackIdeas(),
   ];
 }
 
 const packPeople = (p) => [...new Set(p.people)].map((n) => (p.mine && n === S.sharing?.name ? "you" : n)).join(", ");
 
+// Packs that could be made from the rules you have: per friend you copied from, items, events, and your biggest heroes
+function packIdeas() {
+  const rules = soundRules();
+  const groups = groupRules(rules, "hero", "name");
+  const heroes = groups.filter((g) => g.key.startsWith("hero:")).sort((a, b) => b.rules.length - a.rules.length).slice(0, 6);
+  const events = rules.filter((r) => ["game", "buff", "reminder"].includes(ruleKind(r.monitor)));
+  return [
+    ...groupByMaker(rules).filter((g) => g.maker).map((g) => ({ name: `${g.maker}'s sounds`.slice(0, 32), why: `Copied from ${g.maker}`, rules: g.rules })),
+    { name: "Items", why: "Every item", rules: groups.find((g) => g.key === "item")?.rules || [] },
+    { name: "Game events", why: "Kills, runes, day and night…", rules: events },
+    ...heroes.map((g) => ({ name: g.name, why: "One hero", img: g.img, rules: g.rules })),
+  ].filter((i) => i.rules.length >= 3 && !S.packs.some((p) => p.key === i.name.toLowerCase()) && i.rules.some((r) => !membersOf(r).length));
+}
+function renderPackIdeas() {
+  const ideas = packIdeas();
+  if (!ideas.length) return [];
+  return [
+    h("div", { class: "section-title" }, "Ideas from your rules"),
+    h("p", { class: "hint" }, "Click one to look through it and save it. For anything else, open ",
+      h("button", { class: "linkish", onclick: () => { S.tab = "rules"; S.picking = new Set(); render(); $("#board").scrollTop = 0; } }, "All rules and select the ones you want"), "."),
+    h("div", { class: "pack-grid" }, ideas.map((i) => h("button", { class: "pack-card pack-idea", onclick: () => openPackEditor(null, i) },
+      i.img ? h("span", { class: "group-img", style: { backgroundImage: `url("${i.img}")` } }) : h("span", { class: "pack-emoji" }, "❖"),
+      h("span", { class: "pack-text" }, h("div", { class: "t" }, i.name), h("div", { class: "s" }, `${plural(i.rules.length, "rule")} · ${i.why}`)),
+      icon("plus")))),
+  ];
+}
+
 function renderPack(p) {
   const rules = packRules(p);
-  const uses = (file) => rules.filter((r) => soundClips(r).some((c) => c.file === file)).length;
+  // Triggers friends have in it that you don't: yours would need the same sound on the same trigger
+  const missing = p.triggers.filter((t) => !S.config.rules.some((r) => sameMonitor(r.monitor, t.monitor) && soundClips(r).some((c) => t.files.includes(c.file))));
   return [
     h("div", { class: "board-head pack-head" },
       h("button", { class: "btn btn-sm btn-ghost", onclick: () => { S.packOpen = null; render(); } }, "‹ All packs"),
       h("h1", {}, packLabel(p)), packSwitch(p),
-      h("button", { class: "btn btn-sm", onclick: () => openPackEditor(p) }, icon("pencil"), p.mine ? "Edit" : "Add sounds")),
-    p.on ? null : h("p", { class: "insp-warn pack-note" }, "Switched off: these sounds don't play in your games. Soundboard clicks and previews still do."),
-    h("div", { class: "section-title" }, "Sounds", h("span", { class: "count" }, p.sounds.length)),
-    p.sounds.length ? h("div", { class: "sound-list" }, p.sounds.map((s) => h("div", { class: "sound-row" },
-      hasMedia(s.file) ? playButton(s.file) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
-      h("span", { class: "n", title: fileName(s.file) }, fileName(s.file)),
-      h("span", { class: "u" }, [S.sharing?.enabled ? (s.mine ? "you" : s.by.join(", ")) : "", uses(s.file) ? `used ×${uses(s.file)}` : "unused"].filter(Boolean).join(" · ")))))
-      : h("p", { class: "hint" }, "No sounds in this pack yet."),
-    h("div", { class: "section-title" }, "Your rules that play them", h("span", { class: "count" }, rules.length)),
-    ...(rules.length ? ruleGroups(`pack:${p.key}`, sortRules(rules, "name"), "hero", "name", ruleRow)
-      : [h("p", { class: "hint" }, "None of your rules play these sounds.")]),
-  ];
+      h("button", { class: "btn btn-sm", onclick: () => openPackEditor(p) }, icon("pencil"), p.mine ? "Edit" : "Add rules")),
+    p.on ? null : h("p", { class: "insp-warn pack-note" }, "Switched off: these rules play no sound in your games. Soundboard clicks and previews still do."),
+    h("div", { class: "section-title" }, "Rules", h("span", { class: "count" }, rules.length)),
+    ...(rules.length ? ruleGroups(`pack:${p.key}`, sortRules(rules, "name"), "hero", "name", (r) => ruleRow(r, p))
+      : [h("p", { class: "hint" }, "None of your rules are in this pack.")]),
+    p.loose.length ? [h("div", { class: "section-title" }, "Sounds without a rule", h("span", { class: "count" }, p.loose.length)),
+      h("div", { class: "sound-list" }, p.loose.map((s) => h("div", { class: "sound-row" },
+        hasMedia(s.file) ? playButton(s.file) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
+        h("span", { class: "n", title: fileName(s.file) }, fileName(s.file)),
+        h("span", { class: "u" }, S.sharing?.enabled ? (s.mine ? "you" : s.by.join(", ")) : "")))) ] : null,
+    missing.length ? [h("div", { class: "section-title" }, "From friends, not in your rules", h("span", { class: "count" }, missing.length)),
+      h("p", { class: "hint" }, "Copy the ones you like in the Friends tab."),
+      h("div", { class: "rule-list" }, missing.map((t) => {
+        const d = describeTrigger(t.monitor);
+        return h("div", { class: "rule-row friend-rule" },
+          h("span", { class: `thumb ${d.square ? "square" : ""}`, style: d.img ? { backgroundImage: `url("${d.img}")` } : null }, d.glyph || ""),
+          h("span", { class: "trig" }, h("div", { class: "t" }, d.title), h("div", { class: "s" }, `${d.sub} · ${t.by}`)),
+          h("span", { class: "acts" }, t.files.map((f) => h("span", { class: `chip ${hasMedia(f) ? "" : "missing"}` }, hasMedia(f) ? playButton(f) : "♪ ", fileName(f)))));
+      }))] : null,
+  ].flat();
 }
 
-// Make a pack, or choose which sounds you have in one. Friends' sounds are ticked and locked: only they can remove them.
-const PICK_GROUPS = [["hero", "By hero & type"], ["pack", "By sound pack"], ["friend", "By friend"], ["none", "No groups"]];
+// Make a pack, or choose which rules you have in one. Friends' are ticked and locked: only they can remove them.
+const PICK_GROUPS = [["hero", "By hero & type"], ["pack", "By sound pack"], ["friend", "By who made it"], ["none", "No groups"]];
 
-// Sounds split into groups for the pack editor. A sound can be in several. `editing` is the pack being edited.
-function groupSounds(files, mode, editing) {
-  const groups = new Map(), placed = new Set();
-  const put = (key, name, file, more) => {
-    if (!groups.has(key)) groups.set(key, { key, name, files: [], ...more });
-    const g = groups.get(key);
-    if (!g.files.includes(file)) g.files.push(file);
-    placed.add(file);
-  };
-  const people = S.sharing?.people || [];
-  const wanted = new Set(files);
-  let rest = "Not used by a rule";
-  if (mode === "pack") {
-    rest = editing ? "Not in another pack" : "Not in a pack";
-    for (const f of files) for (const x of packsOf.get(f) || []) if (x.key !== editing?.key) put(x.key, packLabel(x), f);
-  } else if (mode === "friend") {
-    rest = "Not used by a friend";
-    for (const who of people) {
-      for (const f of [...who.rules.flatMap((r) => soundClips(r).map((c) => c.file)), ...who.soundboard.map((c) => c.file)]) if (wanted.has(f)) put(who.name, who.name, f);
-    }
-  } else {
-    // By the rules that play it: yours, or friends' for a sound you don't use
-    const add = (rules) => {
-      const used = rules.map((r) => [r, soundClips(r).map((c) => c.file).filter((f) => wanted.has(f))]).filter(([, fs]) => fs.length);
-      for (const g of groupRules(used.map(([r]) => r), "hero", "name")) for (const r of g.rules) for (const c of soundClips(r)) if (wanted.has(c.file)) put(g.key, g.name, c.file, { img: g.img, rank: g.rank });
-    };
-    add(S.config.rules);
-    for (const f of placed) wanted.delete(f);
-    add(people.flatMap((who) => who.rules));
+const soundRules = () => S.config.rules.filter((r) => soundClips(r).length);
+
+// Your rules by who you copied them from ("Ashwin/blink_ready"), then the ones you made
+function groupByMaker(rules) {
+  const groups = new Map();
+  for (const r of rules) {
+    const maker = r.id.includes("/") ? r.id.split("/")[0] : "";
+    if (!groups.has(maker)) groups.set(maker, { key: `by:${maker}`, name: maker ? `From ${maker}` : "Made by you", maker, rules: [] });
+    groups.get(maker).rules.push(r);
   }
-  const list = [...groups.values()].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.name.localeCompare(b.name));
-  for (const g of list) g.files.sort((a, b) => fileName(a).localeCompare(fileName(b)));
-  const left = files.filter((f) => !placed.has(f));
-  return left.length ? [...list, { key: "rest", name: rest, files: left }] : list;
+  return [...groups.values()].sort((a, b) => !a.maker - !b.maker || b.rules.length - a.rules.length);
 }
 
-function openPackEditor(p) {
-  const theirs = new Map((p?.sounds || []).filter((s) => !s.mine).map((s) => [s.file, s.by]));
-  const picked = new Set(p ? mySounds(p) : []);
-  const used = new Set(S.config.rules.flatMap((r) => soundClips(r).map((c) => c.file)));
-  const files = [...new Set([...S.media.map((m) => m.file), ...picked, ...theirs.keys()])].sort((a, b) => fileName(a).localeCompare(fileName(b)));
+// `start` fills in a new pack: { name, rules }
+function openPackEditor(p, start = {}) {
+  // What can be ticked: each sound of each rule, and sounds no rule plays. Keys are "rule id|file".
+  const unit = (rule, file) => `${rule?.id ?? ""}|${file}`;
+  const share = myShare(p);
+  const picked = new Set([...share.rules].flatMap(([id, files]) => [...files].map((f) => unit({ id }, f))));
+  for (const f of share.loose) picked.add(unit(null, f));
+  for (const r of start.rules || []) for (const c of soundClips(r)) picked.add(unit(r, c.file));
+  const theirs = new Map((p?.members || []).filter((m) => !m.mine).map((m) => [unit({ id: m.rule }, m.file), m.by]));
+  for (const s of p?.loose || []) if (!s.mine) theirs.set(unit(null, s.file), s.by);
+  const has = (u) => picked.has(u) || theirs.has(u);
+
+  const rules = sortRules(soundRules(), "name");
+  const filesOf = (r) => [...new Set(soundClips(r).map((c) => c.file))];
+  const played = new Set(rules.flatMap(filesOf));
+  const loose = [...new Set([...S.media.map((m) => m.file).filter((f) => !played.has(f)), ...share.loose, ...(p?.loose || []).map((s) => s.file)])]
+    .sort((a, b) => fileName(a).localeCompare(fileName(b)));
+  const otherPacks = (r, file) => (r ? membersOf(r).filter((m) => m.file === file).map((m) => m.pack) : packsOf.get(file) || []).filter((x) => x.key !== p?.key);
+
   const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") close(); };
-
-  const name = h("input", { type: "text", maxlength: 32, placeholder: "Metal", value: p?.name || "", "aria-label": "Pack name", disabled: p && !p.mine });
+  const name = h("input", { type: "text", maxlength: 32, placeholder: "Metal", value: p?.name || start.name || "", "aria-label": "Pack name", disabled: p && !p.mine });
   const emoji = h("input", { type: "text", class: "sb-emoji-input", maxlength: 16, placeholder: "❖", value: p?.emoji || "", "aria-label": "Emoji" });
   const emojiSlot = h("div");
   const pickEmoji = h("button", { type: "button", class: "btn btn-sm", onclick: () => emojiSlot.replaceChildren(...(emojiSlot.firstChild ? [] : [emojiBrowser((e) => { emoji.value = e; emojiSlot.replaceChildren(); })])) }, "Pick emoji");
-  const search = h("input", { type: "search", placeholder: "Search sounds…", "aria-label": "Search sounds" });
-  const show = h("select", { "aria-label": "Which sounds to show" }, [["", "All sounds"], ["in", "In this pack"], ["none", "Not in any pack"], ["used", "Used by a rule"]].map(([v, t]) => h("option", { value: v }, t)));
-  const count = h("span", { class: "hint" });
+  const search = h("input", { type: "search", placeholder: "Search heroes, triggers, sounds…", "aria-label": "Search rules" });
+  const show = h("select", { "aria-label": "Which rules to show" }, [["", "All rules"], ["in", "In this pack"], ["none", "Not in any pack"]].map(([v, t]) => h("option", { value: v, selected: v === "in" && !!start.rules }, t)));
+  const total = h("span", { class: "hint" });
   const list = h("div", { class: "pack-picks" });
-  const groupBy = h("select", { "aria-label": "Group sounds" }, PICK_GROUPS.map(([v, t]) => h("option", { value: v, selected: v === S.listPrefs.pickGroup }, t)));
+  const groupBy = h("select", { "aria-label": "Group rules" }, PICK_GROUPS.map(([v, t]) => h("option", { value: v, selected: v === S.listPrefs.pickGroup }, t)));
   const all = h("input", { type: "checkbox" });
   const allCount = h("span", { class: "u" });
   const unfolded = new Set(); // groups start folded, so whole groups are quick to find and tick
 
-  // Every tick box on show: one per sound (a sound can be in several groups), and one per set of sounds
-  let rows = [], sets = [], lastRow = null;
-  const choose = (which, on) => {
-    for (const f of which) if (!theirs.has(f)) { if (on) picked.add(f); else picked.delete(f); }
+  // Every tick box on show, each standing for one or more units; `count` is where its "3 of 5" goes
+  let boxes = [], lastRow = null;
+  const choose = (units, on) => {
+    for (const u of units) if (!theirs.has(u)) { if (on) picked.add(u); else picked.delete(u); }
     sync();
   };
   const sync = () => {
-    for (const r of rows) r.box.checked = theirs.has(r.file) || picked.has(r.file);
-    for (const { box, count, files } of sets) {
-      const n = files.filter((f) => theirs.has(f) || picked.has(f)).length;
-      box.checked = files.length > 0 && n === files.length;
-      box.indeterminate = n > 0 && n < files.length;
-      box.disabled = files.every((f) => theirs.has(f));
-      count.textContent = n ? `${n} of ${files.length}` : `${files.length}`;
+    for (const { box, count, units } of boxes) {
+      const n = units.filter(has).length;
+      box.checked = units.length > 0 && n === units.length;
+      box.indeterminate = n > 0 && n < units.length;
+      box.disabled = units.every((u) => theirs.has(u));
+      if (count) count.textContent = n ? `${n} of ${units.length}` : `${units.length}`;
     }
-    count.textContent = `${plural(picked.size, "sound")} chosen${theirs.size ? `, plus ${theirs.size} from friends` : ""}`;
+    const mine = rules.filter((r) => filesOf(r).some((f) => picked.has(unit(r, f)))).length;
+    const extra = loose.filter((f) => picked.has(unit(null, f))).length;
+    const friends = new Set([...theirs.keys()].map((u) => u.split("|")[0] || u)).size;
+    total.textContent = [plural(mine, "rule"), extra ? plural(extra, "loose sound") : "", friends ? `${friends} from friends` : ""].filter(Boolean).join(" + ");
   };
-  const pickRow = (f) => {
-    const locked = theirs.has(f);
-    const row = { file: f };
-    row.box = h("input", { type: "checkbox", disabled: locked, onclick: (e) => {
+  // One tick box row. `row` takes part in shift-click ranges.
+  const tick = (units, label, cls = "") => {
+    const row = { units, row: true };
+    row.box = h("input", { type: "checkbox", onclick: (e) => {
       // Shift-click: everything between this one and the last one ticked
-      const visible = rows.filter((r) => r.box.offsetParent);
+      const visible = boxes.filter((b) => b.row && b.box.offsetParent);
       const from = visible.indexOf(lastRow), to = visible.indexOf(row);
-      const range = e.shiftKey && from >= 0 ? visible.slice(Math.min(from, to), Math.max(from, to) + 1).map((r) => r.file) : [f];
+      const range = e.shiftKey && from >= 0 ? visible.slice(Math.min(from, to), Math.max(from, to) + 1).flatMap((b) => b.units) : units;
       const on = e.target.checked;
       lastRow = row;
       choose(range, on);
     } });
-    rows.push(row);
-    return h("div", { class: "pack-pick" },
-      hasMedia(f) ? playButton(f) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
-      h("label", {}, row.box,
-        h("span", { class: "n", title: fileName(f) }, fileName(f)),
-        h("span", { class: "u" }, locked ? `added by ${theirs.get(f).join(", ")}` : (packsOf.get(f) || []).filter((x) => x.key !== p?.key).map((x) => x.name).join(", "))));
+    boxes.push(row);
+    return h("label", { class: cls }, row.box, label);
   };
-  const pickGroup = (g, open) => {
-    const box = h("input", { type: "checkbox", "aria-label": `All of ${g.name}`, onclick: (e) => e.stopPropagation(), onchange: (e) => choose(g.files, e.target.checked) });
-    const n = h("span", { class: "count" });
-    sets.push({ box, count: n, files: g.files });
+  const note = (r, f) => (theirs.has(unit(r, f)) ? `added by ${theirs.get(unit(r, f)).join(", ")}` : otherPacks(r, f).map((x) => x.name).join(", "));
+  const player = (f) => (hasMedia(f) ? playButton(f) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"));
+  const soundRow = (r, f, sub) => h("div", { class: `pack-pick ${sub ? "sub" : ""}` }, player(f),
+    tick([unit(r, f)], [h("span", { class: "n", title: fileName(f) }, fileName(f)), h("span", { class: "u" }, note(r, f))]));
+  const ruleLine = (r, files) => {
+    const d = describeTrigger(r.monitor);
+    const one = files.length === 1 ? files[0] : null;
+    const line = h("div", { class: "pack-pick" }, one ? player(one) : h("span", { class: "pick-many", title: `${files.length} sounds, one is picked each time` }, `×${files.length}`),
+      tick(files.map((f) => unit(r, f)), [
+        h("span", { class: "n" }, h("strong", {}, d.title), h("span", { class: "u" }, ` ${d.sub.split(" · ")[0]}`)),
+        one ? h("span", { class: "n snd", title: fileName(one) }, fileName(one)) : null,
+        one ? h("span", { class: "u" }, note(r, one)) : null]));
+    return one ? [line] : [line, ...files.map((f) => soundRow(r, f, true))];
+  };
+  const groupEl = (g, open) => {
+    const units = [...g.rules.flatMap(([r, files]) => files.map((f) => unit(r, f))), ...g.files.map((f) => unit(null, f))];
+    const box = h("input", { type: "checkbox", "aria-label": `All of ${g.name}`, onclick: (e) => e.stopPropagation(), onchange: (e) => choose(units, e.target.checked) });
+    const count = h("span", { class: "count" });
+    boxes.push({ box, count, units });
     return h("details", { class: "pick-group", open, ontoggle: (e) => { if (e.target.open) unfolded.add(g.key); else if (!search.value) unfolded.delete(g.key); } },
       h("summary", {}, box, g.img ? h("span", { class: "group-img", style: { backgroundImage: `url("${g.img}")` } }) : null,
-        h("span", { class: "group-name" }, g.name), n),
-      g.files.map(pickRow));
+        h("span", { class: "group-name" }, g.name), count),
+      g.rules.flatMap(([r, files]) => ruleLine(r, files)), g.files.map((f) => soundRow(null, f)));
   };
   const fill = () => {
     const q = search.value.trim().toLowerCase();
-    const matches = (f) => fileName(f).toLowerCase().includes(q);
-    const inView = files.filter((f) => (show.value === "in" ? picked.has(f) || theirs.has(f) : show.value === "none" ? !packsOf.has(f) : show.value === "used" ? used.has(f) : true));
     const grouped = groupBy.value !== "none";
-    // Searching finds sounds by name, and whole groups by theirs ("invoker", "metal")
-    const groups = (grouped ? groupSounds(inView, groupBy.value, p) : [{ key: "all", name: "", files: inView }])
-      .map((g) => (!q || (grouped && g.name.toLowerCase().includes(q)) ? g : { ...g, files: g.files.filter(matches) }))
-      .filter((g) => g.files.length);
-    const shown = [...new Set(groups.flatMap((g) => g.files))];
-    rows = [];
+    const inView = (r, f) => (show.value === "in" ? has(unit(r, f)) : show.value === "none" ? !(r ? membersOf(r).some((m) => m.file === f) : packsOf.has(f)) : true);
+    const hit = (...texts) => texts.some((t) => t.toLowerCase().includes(q));
+    const some = rules.filter((r) => filesOf(r).some((f) => inView(r, f)));
+    const made = groupBy.value === "friend" ? groupByMaker(some) : groupRules(some, groupBy.value, "name", { except: p });
+    const groups = [...made.map((g) => ({ ...g, name: g.name || "", files: [] })), { key: "loose", name: "Sounds without a rule", rules: [], files: loose.filter((f) => inView(null, f)) }]
+      .map((g) => {
+        // Searching finds whole groups by their name ("invoker"), rules by their trigger, and sounds by theirs
+        const whole = !q || (grouped && hit(g.name));
+        return { ...g,
+          rules: g.rules.map((r) => {
+            const d = describeTrigger(r.monitor), files = filesOf(r).filter((f) => inView(r, f));
+            return [r, whole || hit(d.title, d.sub) ? files : files.filter((f) => hit(fileName(f)))];
+          }).filter(([, files]) => files.length),
+          files: g.files.filter((f) => whole || hit(fileName(f))) };
+      }).filter((g) => g.rules.length || g.files.length);
+    boxes = [];
     lastRow = null;
-    sets = [{ box: all, count: allCount, files: shown }];
-    list.replaceChildren(...(!shown.length ? [h("p", { class: "hint" }, "No sounds match.")]
-      : grouped ? groups.map((g) => pickGroup(g, Boolean(q) || unfolded.has(g.key))) : shown.map(pickRow)));
+    const open = (g) => Boolean(q) || unfolded.has(g.key) || groups.length === 1;
+    list.replaceChildren(...(!groups.length ? [h("p", { class: "hint" }, "Nothing matches.")]
+      : grouped ? groups.map((g) => groupEl(g, open(g)))
+        : groups.flatMap((g) => [...g.rules.flatMap(([r, files]) => ruleLine(r, files)), ...g.files.map((f) => soundRow(null, f))])));
+    boxes.push({ box: all, count: allCount, units: [...new Set(boxes.flatMap((b) => b.units))] });
     sync();
   };
-  all.addEventListener("change", () => choose(sets[0].files, all.checked));
+  all.addEventListener("change", () => choose(boxes.find((b) => b.box === all).units, all.checked));
   groupBy.addEventListener("change", () => { S.listPrefs.pickGroup = groupBy.value; saveListPrefs(); unfolded.clear(); fill(); });
   search.addEventListener("input", fill);
   show.addEventListener("change", fill);
@@ -1087,18 +1177,19 @@ function openPackEditor(p) {
     const title = name.value.trim();
     if (!title) { name.focus(); toast("Give the pack a name.", "err"); return; }
     if (p && !p.mine && !picked.size) { close(); return; } // looked at a friend's pack, added nothing
+    const next = { rules: new Map(), loose: new Set(loose.filter((f) => picked.has(unit(null, f)))) };
+    for (const r of rules) next.rules.set(r.id, new Set(filesOf(r).filter((f) => picked.has(unit(r, f)))));
     try {
-      await packCall("PUT", "", { name: title, emoji: emoji.value.trim(), files: [...picked], old_key: p?.mine ? p.key : null });
-      const key = title.split(/\s+/).join(" ").toLowerCase();
+      const key = await saveShare(p, next, title, emoji.value.trim());
       if (S.tab === "packs") S.packOpen = S.packs.some((x) => x.key === key) ? key : null;
+      S.picking = null;
       close();
       toast(`Saved ${title}`, "ok");
       render();
     } catch (e) { toast(`Couldn't save the pack: ${e.message}`, "err"); }
   };
   const deleteIt = async () => {
-    const left = theirs.size;
-    if (!confirm(`Delete ${p.name}?\n\n${left ? `Your sounds leave the pack; your friends' ${left} stay in it.` : "Its sounds and rules stay."}`)) return;
+    if (!confirm(`Delete ${p.name}?\n\n${theirs.size || p.triggers.length ? "Your rules leave the pack; your friends' stay in it." : "Its rules and sounds stay."}`)) return;
     try {
       await packCall("DELETE", "", { key: p.key });
       close();
@@ -1117,13 +1208,40 @@ function openPackEditor(p) {
         h("label", { class: "pick-all" }, all, h("span", { class: "n" }, "Select all shown"), allCount, h("span", { class: "u pick-tip" }, "Shift-click ticks a range")), list),
       h("div", { class: "modal-foot" },
         p?.mine ? h("button", { class: "btn btn-ghost btn-danger", onclick: deleteIt }, "Delete") : null,
-        count, h("span", { style: { flex: 1 } }),
+        total, h("span", { style: { flex: 1 } }),
         h("button", { class: "btn btn-ghost", onclick: close }, "Cancel"),
         h("button", { class: "btn btn-gold", onclick: saveIt }, icon("save"), "Save"))));
   document.body.append(backdrop);
   document.addEventListener("keydown", onKey);
   fill();
-  if (!p) name.focus();
+  if (!p) { name.focus(); name.select(); }
+}
+
+// Put the rules ticked in All rules into a pack: one you have, or a new one
+function openAddToPack(rules) {
+  const what = plural(rules.length, "rule");
+  const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const add = async (p) => {
+    const share = myShare(p);
+    for (const r of rules) share.rules.set(r.id, new Set(soundClips(r).map((c) => c.file)));
+    try {
+      await saveShare(p, share);
+      close();
+      S.picking = null;
+      toast(`Added ${what} to ${p.name}`, "ok");
+      render();
+    } catch (e) { toast(`Couldn't add them: ${e.message}`, "err"); }
+  };
+  const backdrop = h("div", { class: "modal-backdrop", onmousedown: (e) => { if (e.target === backdrop) close(); } },
+    h("div", { class: "modal add-to-pack", role: "dialog", "aria-modal": "true", "aria-label": "Add to pack" },
+      h("div", { class: "modal-head" }, h("h2", {}, `Add ${what} to…`), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
+      h("div", { class: "sb-fields" },
+        S.packs.map((p) => h("button", { class: "pack-card", onclick: () => add(p) }, h("span", { class: "pack-emoji" }, p.emoji || "❖"),
+          h("span", { class: "pack-text" }, h("div", { class: "t" }, p.name), h("div", { class: "s" }, plural(packRules(p).length, "rule"))))),
+        h("button", { class: "btn btn-gold", onclick: () => { close(); openPackEditor(null, { rules }); } }, icon("plus"), "New pack"))));
+  document.body.append(backdrop);
+  document.addEventListener("keydown", onKey);
 }
 
 // The Packs row when adding or editing a sound. save(file) applies the choices once the sound exists.
@@ -1163,11 +1281,13 @@ function clipPackField(file) {
       for (const key of new Set([...before, ...chosen])) {
         const p = S.packs.find((x) => x.key === key);
         if (!p || (before.has(key) === chosen.has(key) && saved === file)) continue;
-        const files = mySounds(p).filter((f) => f !== saved && (f !== file || chosen.has(key)));
-        if (chosen.has(key)) files.push(saved);
-        await packCall("PUT", "", { name: p.name, emoji: p.emoji, files, old_key: p.mine ? key : null });
+        const share = myShare(p);
+        // On its own, so it counts for every rule that plays it, also ones made later
+        if (chosen.has(key)) share.loose.add(saved);
+        else for (const files of [share.loose, ...share.rules.values()]) { files.delete(file); files.delete(saved); }
+        await saveShare(p, share);
       }
-      for (const n of fresh) await packCall("PUT", "", { name: n, emoji: "", files: [saved], old_key: null });
+      for (const n of fresh) await saveShare(null, { rules: new Map(), loose: new Set([saved]) }, n, "");
     },
   };
 }
@@ -1250,9 +1370,10 @@ const KIND_GROUPS = { item: ["Items", 0], game: ["Game events", 1], buff: ["Perm
 // Rules (already sorted) as [{ key, name, img, rules }]. Sorted by time, the group holding the
 // first rule comes first, so a hero someone just made rules for is on top; otherwise the few
 // non-hero groups come first (they'd be lost below 100 heroes), then heroes A–Z.
-function groupRules(rules, mode, sort) {
+// For packs: `friend` is whose rules these are (default yours), `except` a pack to leave out.
+function groupRules(rules, mode, sort, { friend, except } = {}) {
   if (mode === "none") return [{ key: "all", rules }];
-  if (mode === "pack") return groupByPack(rules, sort);
+  if (mode === "pack") return groupByPack(rules, sort, friend, except);
   const groups = new Map();
   for (const r of rules) {
     const kind = ruleKind(r.monitor);
@@ -1267,11 +1388,11 @@ function groupRules(rules, mode, sort) {
 }
 
 // A rule with sounds from two packs is listed under both
-function groupByPack(rules, sort) {
+function groupByPack(rules, sort, friend, except) {
   const groups = new Map();
   const rest = [];
   for (const r of rules) {
-    const packs = packsOfRule(r);
+    const packs = packsOfRule(r, friend).filter((p) => p.key !== except?.key);
     if (!packs.length) rest.push(r);
     for (const p of packs) {
       if (!groups.has(p.key)) groups.set(p.key, { key: `pack:${p.key}`, name: packLabel(p), sortName: p.name, rules: [] });
@@ -1285,15 +1406,16 @@ function groupByPack(rules, sort) {
 
 const closedGroups = new Set(); // groups the user folded, so a re-render doesn't unfold them
 
-// One list of rules, split into foldable groups. `extra(group)` adds something to a group's heading.
-function ruleGroups(id, rules, mode, sort, row, extra) {
-  return groupRules(rules, mode, sort).map((g) => {
+// One list of rules, split into foldable groups. `extra(group)` and `lead(group)` add something to the
+// end and start of a group's heading; `friend` is whose rules they are.
+function ruleGroups(id, rules, mode, sort, row, { extra, lead, friend } = {}) {
+  return groupRules(rules, mode, sort, { friend }).map((g) => {
     const list = h("div", { class: "rule-list" }, g.rules.map(row));
     if (mode === "none") return list;
     const key = `${id}|${g.key}`;
     return h("details", { class: "rule-group", open: !closedGroups.has(key),
       ontoggle: (e) => { if (e.target.open) closedGroups.delete(key); else closedGroups.add(key); } },
-    h("summary", {},
+    h("summary", {}, lead?.(g),
       g.img ? h("span", { class: "group-img", style: { backgroundImage: `url("${g.img}")` } }) : null,
       h("span", { class: "group-name" }, g.name), h("span", { class: "count" }, g.rules.length), extra?.(g)),
     list);
@@ -1339,44 +1461,101 @@ function ruleToolbar() {
     h("div", { class: "list-picks" }, listPick("ruleGroup", RULE_GROUPS, "Group"), listPick("ruleSort", RULE_SORTS, "Sort")));
 }
 
-// One chip per sound; a rule with several shows each one's odds
-const soundChips = (a) => a.clips.map((c) => {
+// One chip per sound; a rule with several shows each one's odds. `rule` is given for your own rules,
+// and `pack` to fade the sounds of it that aren't in that pack.
+const soundChips = (a, rule, pack) => a.clips.map((c) => {
   const ok = hasMedia(c.file);
-  const off = packsOff(c.file);
-  return h("span", { class: `chip ${a.enabled === false ? "off" : ""} ${ok ? "" : "missing"} ${off.length ? "muted" : ""}`, title: off.length ? `Not playing: ${off.join(" and ")} ${off.length === 1 ? "is" : "are"} switched off` : c.file },
+  const packs = rule ? membersOf(rule).filter((m) => m.file === c.file).map((m) => m.pack) : [];
+  const off = packs.filter((p) => !p.on).map((p) => p.name);
+  return h("span", { class: `chip ${a.enabled === false ? "off" : ""} ${ok ? "" : "missing"} ${off.length ? "muted" : ""} ${pack && !packs.includes(pack) ? "outside" : ""}`, title: off.length ? `Not playing: ${off.join(" and ")} ${off.length === 1 ? "is" : "are"} switched off` : c.file },
     ok ? playButton(c.file, () => c.volume) : "♪ ", a.clips.length > 1 ? `${fileName(c.file)} · ${c.probability}%` : `${fileName(c.file)} · ${c.volume}%`);
 });
 
-function ruleRow(r) {
+function ruleRow(r, pack) {
   const d = describeTrigger(r.monitor);
   const acts = r.actions.flatMap((a) => {
     const off = a.enabled === false ? "off" : "";
-    if (a.type === "play_sound") return soundChips(a);
+    if (a.type === "play_sound") return soundChips(a, r, pack);
     if (a.type === "light") return [h("span", { class: `chip ${off}` }, h("span", { class: "swatch", style: { background: hex(a) } }), a.priority ? `prio ${a.priority}` : "baseline")];
     return [h("span", { class: `chip ${off}`, title: a.endpoints.map((e) => e.url).join("\n") }, a.endpoints.length > 1 ? `⇢ ${a.endpoints.length} webhooks` : "⇢ webhook")];
   });
+  // While selecting rules for a pack, a click ticks the rule instead of opening it
+  const picking = S.tab === "rules" && S.picking;
+  const open = (e) => (picking ? pickRule(r, e.shiftKey) : jumpTo(r.monitor, r));
   // A div, not a button: the sound chips hold their own preview buttons
   return h("div", {
-    class: `rule-row ${activeActions(r).length ? "" : "inactive"}`,
-    role: "button", tabindex: "0",
-    onclick: () => jumpTo(r.monitor, r),
-    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); jumpTo(r.monitor, r); } },
+    class: `rule-row ${activeActions(r).length ? "" : "inactive"} ${picking ? "picking" : ""} ${picking && S.picking.has(r.id) ? "picked" : ""}`,
+    role: picking ? "checkbox" : "button", tabindex: "0", "aria-checked": picking ? String(S.picking.has(r.id)) : null,
+    onclick: open,
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(e); } },
   },
+  picking ? h("input", { type: "checkbox", tabindex: "-1", "aria-hidden": "true", checked: S.picking.has(r.id), disabled: !soundClips(r).length }) : null,
   h("span", { class: `thumb ${d.square ? "square" : ""}`, style: d.img ? { backgroundImage: `url("${d.img}")` } : null }, d.glyph || ""),
   h("span", { class: "trig" }, h("div", { class: "t" }, d.title), h("div", { class: "s" }, d.sub)),
   h("span", { class: "acts" }, acts.length ? acts : h("span", { class: "hint" }, "No actions")),
   h("span", { class: "arrow" }, "›"));
 }
 
+// ---- Selecting rules for a pack ----
+
+let lastPicked = null, pickOrder = []; // for shift-click: the rule ticked last, and the rules as listed
+
+function pickRules(rules, on) {
+  for (const r of rules) if (soundClips(r).length) { if (on) S.picking.add(r.id); else S.picking.delete(r.id); }
+  render();
+}
+function pickRule(r, range) {
+  if (!soundClips(r).length) { toast("Packs are for sounds, and this rule has none.", "err"); return; }
+  const on = !S.picking.has(r.id);
+  const from = pickOrder.indexOf(lastPicked), to = pickOrder.indexOf(r.id);
+  const ids = range && from >= 0 && to >= 0 ? pickOrder.slice(Math.min(from, to), Math.max(from, to) + 1) : [r.id];
+  lastPicked = r.id;
+  if (range) getSelection()?.removeAllRanges();
+  pickRules(S.config.rules.filter((x) => ids.includes(x.id)), on);
+}
+
+// A tick box for several rules at once
+function pickBox(rules, label) {
+  const some = rules.filter((r) => soundClips(r).length);
+  const n = some.filter((r) => S.picking.has(r.id)).length;
+  const box = h("input", { type: "checkbox", "aria-label": label, checked: some.length > 0 && n === some.length, disabled: !some.length,
+    onclick: (e) => e.stopPropagation(), onchange: (e) => pickRules(some, e.target.checked) });
+  box.indeterminate = n > 0 && n < some.length;
+  return box;
+}
+
+function renderPickBar(shown) {
+  const chosen = soundRules().filter((r) => S.picking.has(r.id));
+  return h("div", { class: "pick-bar" },
+    h("label", {}, pickBox(shown, "Select all shown"), "Select all shown"),
+    h("span", { class: "hint" }, chosen.length ? `${plural(chosen.length, "rule")} selected` : "Shift-click selects a range"),
+    h("span", { style: { flex: 1 } }),
+    h("button", { class: "btn btn-sm btn-ghost", onclick: () => { S.picking = null; render(); } }, "Cancel"),
+    h("button", { class: "btn btn-sm btn-gold", disabled: !chosen.length, onclick: () => (S.packs.length ? openAddToPack(chosen) : openPackEditor(null, { rules: chosen })) }, icon("plus"), "Add to pack"));
+}
+
 function renderRules() {
   const rules = visibleRules();
   const live = rules.filter((r) => activeActions(r).length);
   const idle = rules.filter((r) => !activeActions(r).length);
-  const list = (id, some) => ruleGroups(id, some, S.listPrefs.ruleGroup, S.listPrefs.ruleSort, ruleRow);
+  const mode = S.listPrefs.ruleGroup;
+  const makePack = (g) => {
+    const some = g.rules.filter((r) => soundClips(r).length);
+    return mode !== "pack" && some.length > 1 ? h("span", { class: "group-copy" }, h("button", { class: "btn btn-sm btn-ghost", title: `Make a sound pack from these ${some.length} rules`,
+      onclick: (e) => { e.preventDefault(); openPackEditor(null, { name: g.name, rules: some }); } }, "❖ Make pack")) : null;
+  };
+  const heading = S.picking ? { lead: (g) => pickBox(g.rules, `All of ${g.name}`) } : { extra: makePack };
+  const list = (id, some) => {
+    pickOrder.push(...new Set(groupRules(some, mode, S.listPrefs.ruleSort).flatMap((g) => g.rules.map((r) => r.id))));
+    return ruleGroups(id, some, mode, S.listPrefs.ruleSort, (r) => ruleRow(r), heading);
+  };
+  pickOrder = [];
   return [
-    h("div", { class: "board-head" }, h("h1", {}, "All rules")),
+    h("div", { class: "board-head" }, h("h1", {}, "All rules"),
+      S.picking ? null : h("button", { class: "btn btn-sm", title: "Select rules to put in a sound pack", onclick: () => { S.picking = new Set(); lastPicked = null; render(); } }, "☑ Select for a pack")),
     h("p", { class: "hint" }, "Every trigger that does something. Click one to edit it, or browse Items, Heroes and Game events to add new ones."),
     ruleToolbar(),
+    S.picking ? renderPickBar(rules) : null,
     !rules.length ? h("p", { class: "hint" }, S.config.rules.length ? "No rules match." : "No rules yet.") : null,
     live.length ? h("div", { class: "section-title" }, "Active", h("span", { class: "count" }, live.length)) : null,
     ...(live.length ? list("live", live) : []),
@@ -2524,7 +2703,7 @@ function renderFriend(f) {
       : h("details", { class: "friend-rules", open: rulesOpen.get(f.key) ?? shown.length <= 6, ontoggle: (e) => rulesOpen.set(f.key, e.target.open) },
         h("summary", {}, (isPack ? "Rules in this pack" : "Their rules") + (shown.length < f.rules.length ? ` (${shown.length} different)` : "")),
         h("div", { class: "list-picks" }, listPick("friendGroup", RULE_GROUPS, "Group"), listPick("friendSort", FRIEND_SORTS, "Sort")),
-        ...ruleGroups(f.key, sortRules(shown, S.listPrefs.friendSort), S.listPrefs.friendGroup, S.listPrefs.friendSort, row, copyGroup)));
+        ...ruleGroups(f.key, sortRules(shown, S.listPrefs.friendSort), S.listPrefs.friendGroup, S.listPrefs.friendSort, row, { extra: copyGroup, friend: isPack ? null : f.name })));
 }
 
 async function turnOffSharing() {

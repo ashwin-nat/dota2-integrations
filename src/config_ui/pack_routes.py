@@ -13,7 +13,7 @@ def setup_packs(app: web.Application, on_change: Callable[[], None]) -> None:
     routes = web.RouteTableDef()
 
     def state() -> web.Response:
-        return web.json_response({"packs": sound_packs.overview(sharing.settings().name)})
+        return web.json_response({"by_rule": True, "packs": sound_packs.overview(sharing.settings().name)})
 
     def refused(e: Exception) -> web.Response:
         return web.json_response({"ok": False, "error": str(e)}, status=400)
@@ -25,10 +25,11 @@ def setup_packs(app: web.Application, on_change: Callable[[], None]) -> None:
     @routes.put("/api/sound-packs")
     async def save_pack(request: web.Request) -> web.Response:
         body = await request.json()
-        files = body.get("files")
+        files, rules = body.get("files"), body.get("rules")
         try:
             sound_packs.save_pack(str(body.get("name", "")), str(body.get("emoji", "")),
-                                  [str(f) for f in files] if isinstance(files, list) else [], body.get("old_key"))
+                                  [str(f) for f in files] if isinstance(files, list) else [], body.get("old_key"),
+                                  rules if isinstance(rules, list) else [])
         except sound_packs.PackError as e:
             return refused(e)
         on_change()

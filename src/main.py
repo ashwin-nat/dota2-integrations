@@ -93,7 +93,8 @@ async def main(
     bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
     sound_executor = SoundExecutor(sound, bus, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
-    sound_executor.set_muted(sound_packs.muted_files())
+    sound_packs.set_rules(rules_config.rules)
+    sound_executor.set_muted(sound_packs.muted())
     executors: list[ActionExecutor] = [LightExecutor(arbiter), sound_executor, WebhookExecutor()]
     executor_by_type = {e.action_type: e for e in executors}
     compiled = compile_rules(rules_config.rules, bus, executor_by_type)
@@ -125,6 +126,8 @@ async def main(
         for executor in executors:
             executor.reset()
         arbiter.clear_all()
+        sound_packs.set_rules(config.rules)
+        apply_packs()
         state.set_compiled_rules(compile_rules(config.rules, bus, executor_by_type))
         sound.set_default_volume(config.sound.volume / 100)
         sound_executor.configure_filter(config.sound.drop_ratio, config.sound.min_interval)
@@ -132,7 +135,7 @@ async def main(
         return config.lighting != rules_config.lighting
 
     def apply_packs() -> None:
-        sound_executor.set_muted(sound_packs.muted_files())
+        sound_executor.set_muted(sound_packs.muted())
 
     async def watch_friends() -> None:
         """Switch to the shared folder once it appears (Drive mounted late), and pick up friends' sound packs."""

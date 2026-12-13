@@ -15,6 +15,7 @@ from src.rules.hero_buff_monitor import HeroBuffMonitorConfig
 from src.rules.hero_monitor import HeroBoolMonitorConfig, HeroIntMonitorConfig, HeroMonitorConfig
 from src.rules.item_monitors import BlinkMonitorConfig, ItemMonitorConfig, MidasMonitorConfig
 from src.rules.map_monitor import MapMonitorConfig
+from src.rules.monitor_config import MonitorConfig, MonitorType
 from src.rules.periodic_monitor import OnceMonitorConfig, PeriodicMonitorConfig
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,17 @@ AnyMonitor = Annotated[
     ],
     Field(discriminator="type"),
 ]
+
+
+def trigger_key(m: MonitorConfig) -> tuple:
+    """What sets a rule off: equal for two rules on the same trigger. `sameMonitor` in the editor's app.js agrees."""
+    if isinstance(m, PeriodicMonitorConfig):
+        return (m.type, m.period, m.offset, m.min_time, m.max_time)
+    if isinstance(m, OnceMonitorConfig):
+        return (m.type, m.time)
+    # Blink is an item with an editor card of its own
+    kind = MonitorType.ITEM if m.type is MonitorType.BLINK else m.type
+    return (kind, getattr(m, "target", ""), getattr(m, "buff", ""), m.event)
 
 
 # --- Rule ---

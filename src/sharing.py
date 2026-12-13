@@ -202,6 +202,12 @@ def _rewrite_refs(renamed: dict[str, str]) -> None:
                 clip["file"] = renamed[clip["file"]]
         write_atomic(SOUNDBOARD_PATH, json.dumps(board, indent=4, ensure_ascii=False))
     sound_packs.files_renamed(renamed, keep_old=False)
+    if RULES_PATH.exists():
+        try:
+            # Before the next publish, which lists the packs' sounds
+            sound_packs.set_rules(RulesConfig.model_validate(raw, context={"allow_missing_sounds": True}).rules)
+        except ValueError as e:
+            logger.warning(f"Sound packs keep the old sound names until the rules load: {e}")
     logger.info(f"Renamed {len(renamed)} sound(s) that clashed with a different file of the same name: {renamed}")
 
 
@@ -334,7 +340,7 @@ def publish_safely() -> None:
         logger.warning(f"Could not publish to the shared folder: {e}")
 
 
-def friend_packs() -> dict[str, list[sound_packs.SoundPack] | None] | None:
+def friend_packs() -> dict[str, list[sound_packs.FriendPack] | None] | None:
     """Each friend's sound packs; None for a friend whose file can't be read right now,
     and None altogether when the shared folder isn't there."""
     folder = shared_folder()
@@ -342,7 +348,7 @@ def friend_packs() -> dict[str, list[sound_packs.SoundPack] | None] | None:
         return {}
     if not (folder / PEOPLE_DIR).is_dir():
         return None
-    out: dict[str, list[sound_packs.SoundPack] | None] = {}
+    out: dict[str, list[sound_packs.FriendPack] | None] = {}
     for path in (folder / PEOPLE_DIR).glob("*.json"):
         if path.stem == _settings.name:
             continue

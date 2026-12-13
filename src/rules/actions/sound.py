@@ -38,14 +38,14 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         self._queue: asyncio.Queue[tuple[ActionBinding[PlaySoundAction], Event]] = asyncio.Queue()
         self._filter_settings = (0.0, 0.0)
         self._filter = DropFilter(*self._filter_settings)
-        self._muted: frozenset[str] = frozenset()
+        self._muted: frozenset[tuple[str, str]] = frozenset()
 
-    def set_muted(self, files: frozenset[str]) -> None:
-        """Sound files not to play: the ones in sound packs that are switched off."""
-        self._muted = files
+    def set_muted(self, sounds: frozenset[tuple[str, str]]) -> None:
+        """(rule id, sound file) pairs not to play: the ones in sound packs that are switched off."""
+        self._muted = sounds
 
-    def _audible(self, action: PlaySoundAction) -> list[SoundClip]:
-        return [c for c in action.clips if c.file not in self._muted]
+    def _audible(self, binding: ActionBinding[PlaySoundAction]) -> list[SoundClip]:
+        return [c for c in binding.action.clips if (binding.rule_id, c.file) not in self._muted]
 
     def configure_filter(self, drop_ratio: float, min_interval: float) -> None:
         """Set the soundboard chattiness. Learned state restarts only when the numbers change."""
@@ -58,7 +58,7 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         if event.type is not EventType.STARTED or event.initial:
             return  # an initial event is a state already true on first look, not something that just happened
         for binding in self._bindings.get(event.key, []):
-            if self._muted and not self._audible(binding.action):
+            if self._muted and not self._audible(binding):
                 # Before the queue, so silent sounds don't count as a burst or as chattiness
                 logger.info(f"{describe(binding, event)} -> {binding.action.type} skipped (sound pack off)")
                 continue
@@ -102,15 +102,15 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
                     continue
                 logger.info(f"{describe(binding, event)} -> {binding.action.type}")
                 try:
-                    if file := await self._play(binding.action):
+                    if file := await self._play(binding):
                         self._bus.emit(CLIP_PLAYED_KEY, ClipPlayed(file, binding.rule_id))
                 except Exception:
                     # A bad file or audio device error must not kill the worker for the rest of the session
                     logger.exception(f"Sound failed for rule {binding.rule_id!r}")
 
-    async def _play(self, action: PlaySoundAction) -> str | None:
-        """Play one of the action's clips that isn't muted, picked by weight. Returns its file, or None if it was skipped."""
-        clips = self._audible(action)
+    async def _play(self, binding: ActionBinding[PlaySoundAction]) -> str | None:
+        """Play one of the rule's clips that isn't muted, picked by weight. Returns its file, or None if it was skipped."""
+        clips = self._audible(binding)
         if not clips:
             return None  # its pack was switched off while it was queued
         weights = [c.probability for c in clips]
