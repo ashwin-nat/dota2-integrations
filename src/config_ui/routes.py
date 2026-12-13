@@ -11,7 +11,7 @@ from typing import Callable
 from aiohttp import web
 from pydantic import ValidationError
 
-from src import osutil, sharing
+from src import installed_packs, osutil, sharing
 from src.config_ui.catalog import load_catalog
 from src.config_ui.pack_routes import setup_packs
 from src.config_ui.sharing_routes import setup_sharing
@@ -45,6 +45,7 @@ def setup_config_ui(
     shutdown: Callable[[], None] | None = None,
     recording: bool = False,
     on_packs_change: Callable[[], None] = lambda: None,
+    packs_playing: Callable[[], installed_packs.Merged] = lambda: installed_packs.Merged(),
 ) -> None:
     """Mount the rules editor at /ui and its JSON API at /api on the GSI server's app."""
     routes = web.RouteTableDef()
@@ -142,7 +143,8 @@ def setup_config_ui(
         body = await request.json()
         file = str(body.get("file", ""))
         path = resolve(file)
-        if not file.startswith("media/") or path.parent != media_dir() or not path.is_file():
+        mine = file.startswith("media/") and path.parent == media_dir()
+        if not (mine or installed_packs.is_sound(file)) or not path.is_file():
             return web.json_response({"ok": False, "error": "Unknown sound file"}, status=400)
         volume = max(0, min(100, int(body.get("volume", 100))))
         try:
@@ -196,7 +198,7 @@ def setup_config_ui(
     app.router.add_static("/ui/static", STATIC_DIR)
     setup_soundboard(app, sound, rules_path, reload)
     setup_sharing(app, rules_path, reload)
-    setup_packs(app, on_packs_change)
+    setup_packs(app, on_packs_change, packs_playing, sound.check)
     setup_stats(app, stats_store, live)
 
     @routes.get("/media/{name}")
@@ -206,5 +208,12 @@ def setup_config_ui(
         if path.parent != media_dir() or not path.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(path)
+
+    @routes.get("/installed_packs/{path:.+}")
+    async def serve_pack_sound(request: web.Request) -> web.StreamResponse:
+        file = f"installed_packs/{request.match_info['path']}"
+        if not installed_packs.is_sound(file) or not resolve(file).is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(resolve(file))
 
     app.add_routes(routes)

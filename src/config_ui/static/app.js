@@ -88,6 +88,7 @@ const S = {
   ruleAction: "",     // "" | play_sound | light | webhook | missing
   listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
   packs: [],          // sound packs, yours and friends' merged (saved immediately, see src/sound_packs.py)
+  installed: [],      // packs added from other people (see src/installed_packs.py)
   packsByRule: false, // whether the running app knows packs of rules (an older one only knows sounds)
   picking: null,      // ids of the rules ticked in All rules for a pack, while selecting
   packOpen: null,     // Sound packs tab: key of the pack being viewed
@@ -248,9 +249,9 @@ const isBaseline = (monitor) => monitor.type === "map";
 const hex = (a) => "#" + [a.r, a.g, a.b].map((v) => v.toString(16).padStart(2, "0")).join("");
 const rgb = (hexStr) => ({ r: parseInt(hexStr.slice(1, 3), 16), g: parseInt(hexStr.slice(3, 5), 16), b: parseInt(hexStr.slice(5, 7), 16) });
 const stripExt = (name) => name.replace(/\.[^.]+$/, "");
-const fileName = (file) => stripExt(file.replace(/^media\//, ""));
+const fileName = (file) => stripExt(file.replace(/^(media|installed_packs\/[^/]+\/[^/]+)\//, ""));
 const mediaLabel = (m) => stripExt(m.name);
-const hasMedia = (file) => S.media.some((m) => m.file === file);
+const hasMedia = (file) => S.media.some((m) => m.file === file) || installedFiles.has(file);
 // A play_sound action holds weighted clips; the editor only offers a single clip at 100% for now
 const clipOf = (a) => a.clips[0];
 const CLIP_COLOURS = ["#c9a65a", "#4f8fd6", "#5fa85a", "#b8392a", "#8a6ad1", "#3fb0b0"];
@@ -423,7 +424,7 @@ async function pushOnce() {
     S.saved = JSON.stringify(saved);
     S.version = res.version;
     // Which rules a pack covers may have changed
-    if (S.packs.length) loadPacks().then(() => { if (["rules", "packs"].includes(S.tab)) render(); });
+    if (S.packs.length || S.installed.length) loadPacks().then(() => { if (["rules", "packs"].includes(S.tab)) render(); });
     if (res.restart_required && !same(was.lighting, saved.lighting)) toast("Saved. Restart the app for the lighting change to apply.", "ok");
     return more;
   }
@@ -876,8 +877,13 @@ const packsOf = new Map(); // sound file -> the packs it is in
 const packMembers = new Map(); // rule id -> [{ pack, file, mine, by }], one per sound of it in a pack
 const friendPacks = new Map(); // "friend|rule id" -> packs that friend has the rule in
 
-function setPacks({ packs, by_rule }) {
+const installedFiles = new Set(); // sounds of the packs added from other people
+
+function setPacks({ packs, by_rule, installed = [] }) {
   S.packs = packs;
+  S.installed = installed;
+  installedFiles.clear();
+  for (const p of installed) for (const r of p.rules) for (const c of soundClips(r)) installedFiles.add(c.file);
   S.packsByRule = !!by_rule;
   for (const map of [packsOf, packMembers, friendPacks]) map.clear();
   const put = (map, key, v) => { if (!map.has(key)) map.set(key, []); if (!map.get(key).includes(v)) map.get(key).push(v); };
@@ -897,7 +903,9 @@ async function loadPacks() {
 }
 async function packCall(method, path, body) {
   if (!S.packsByRule) throw new Error("quit Soundbo and open it again first, it was updated");
-  setPacks(await api(`/api/sound-packs${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  const res = await api(`/api/sound-packs${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  setPacks(res);
+  return res;
 }
 
 const packLabel = (p) => `${p.emoji || "❖"} ${p.name}`;
@@ -927,22 +935,27 @@ async function saveShare(p, { rules, loose }, name = p.name, emoji = p.emoji) {
   return name.trim().split(/\s+/).join(" ").toLowerCase();
 }
 
+// The on/off switch of one of your packs, or of one you added
 function packSwitch(p) {
   return h("label", { class: "toggle", title: p.on ? `Switch off ${p.name}, just for you` : `Switch on ${p.name}`, onclick: (e) => e.stopPropagation() },
-    h("input", { type: "checkbox", checked: p.on, "aria-label": `${p.name} on or off`, onchange: async (e) => {
+    h("input", { type: "checkbox", checked: p.on, "aria-label": `${p.name} on or off`, onchange: (e) => {
       const on = e.target.checked;
-      try { await packCall("PUT", "/switch", { key: p.key, on }); } catch (err) { toast(`Couldn't switch ${p.name}: ${err.message}`, "err"); await loadPacks(); }
-      render();
+      changePacks(`Couldn't switch ${p.name}`, () => (p.id ? packCall("PUT", `/added/${p.id}`, { on }) : packCall("PUT", "/switch", { key: p.key, on })));
     } }),
     h("span", { class: "toggle-track" }));
 }
+async function changePacks(failed, change) {
+  try { await change(); } catch (e) { toast(`${failed}: ${e.message}`, "err"); await loadPacks(); }
+  render();
+}
 
 function renderPacksMenu() {
-  $("#packs-menu").hidden = !S.packs.length;
-  const off = S.packs.filter((p) => !p.on).length;
+  const all = [...S.packs, ...S.installed];
+  $("#packs-menu").hidden = !all.length;
+  const off = all.filter((p) => !p.on).length;
   $("#packs-summary").textContent = off ? `${off} off` : "All on";
   $("#packs-pop").replaceChildren(
-    h("div", { class: "chat-options" }, S.packs.map((p) => h("div", { class: "pack-line" }, h("span", {}, packLabel(p)), packSwitch(p)))),
+    h("div", { class: "chat-options" }, all.map((p) => h("div", { class: "pack-line" }, h("span", {}, packLabel(p)), packSwitch(p)))),
     h("p", { class: "hint" }, "Only changes what plays for you."),
     h("button", { class: "linkish", onclick: () => { setPacksPopover(false); S.tab = "packs"; S.packOpen = null; render(); } }, "Manage packs"));
 }
@@ -956,22 +969,208 @@ $("#packs-pop").addEventListener("click", (e) => e.stopPropagation());
 function renderPacks() {
   const open = S.packs.find((p) => p.key === S.packOpen);
   if (open) return renderPack(open);
-  const card = (p) => h("div", { class: `pack-card ${p.on ? "" : "off"}`, role: "button", tabindex: "0",
-    onclick: () => { S.packOpen = p.key; render(); $("#board").scrollTop = 0; },
+  const added = S.installed.find((p) => `added:${p.id}` === S.packOpen);
+  if (added) return renderAddedPack(added);
+  const card = (p, key, about) => h("div", { class: `pack-card ${p.on ? "" : "off"}`, role: "button", tabindex: "0",
+    onclick: () => { S.packOpen = key; render(); $("#board").scrollTop = 0; },
     onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.currentTarget.click(); } } },
   h("span", { class: "pack-emoji" }, p.emoji || "❖"),
-  h("span", { class: "pack-text" }, h("div", { class: "t" }, p.name),
-    h("div", { class: "s" }, `${plural(packRules(p).length, "rule")} · ${plural(p.sounds.length, "sound")}${S.sharing?.enabled ? ` · by ${packPeople(p)}` : ""}`)),
+  h("span", { class: "pack-text" }, h("div", { class: "t" }, p.name), h("div", { class: "s" }, about)),
   packSwitch(p));
+  const mine = S.packs.map((p) => card(p, p.key, `${plural(packRules(p).length, "rule")} · ${plural(p.sounds.length, "sound")}${S.sharing?.enabled ? ` · by ${packPeople(p)}` : ""}`));
+  const others = S.installed.map((p) => card(p, `added:${p.id}`, `${plural(p.rules.length, "rule")}${p.author ? ` · by ${p.author}` : ""}`));
   return [
     h("div", { class: "board-head" }, h("h1", {}, "Sound packs"),
       h("button", { class: "btn btn-gold btn-sm", onclick: () => openPackEditor() }, icon("plus"), "New pack")),
     h("p", { class: "hint" }, "Group rules that belong together, like a theme or a hero, then switch them on or off as one.",
       S.sharing?.enabled ? " Friends see the packs you make; switching one only affects you." : ""),
-    S.packs.length ? h("div", { class: "pack-grid" }, S.packs.map(card))
+    h("div", { class: "section-title" }, "Your packs", h("span", { class: "count" }, mine.length)),
+    mine.length ? h("div", { class: "pack-grid" }, mine)
       : h("p", { class: "hint sb-empty" }, "No packs yet. Pick one of the ideas below, or make your own from the rules you have."),
+    h("div", { class: "section-title" }, "Added packs", h("span", { class: "count" }, others.length)),
+    addPackBar(),
+    others.length ? h("div", { class: "pack-grid" }, others) : null,
     ...renderPackIdeas(),
   ];
+}
+
+// ---- Packs from other people ----
+
+function addPackBar() {
+  const link = h("input", { type: "url", placeholder: "Drop a pack's .zip here, or paste a link to one", "aria-label": "Link to a pack" });
+  const btn = h("button", { class: "btn", onclick: () => link.value.trim() && lookAtPack({ url: link.value.trim() }, btn) }, "Open link");
+  link.addEventListener("keydown", (e) => { if (e.key === "Enter") btn.click(); });
+  const file = h("input", { type: "file", accept: ".zip,application/zip", id: "add-pack-file", hidden: true, onchange: (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) lookAtPack({ file: f }); } });
+  const bar = h("div", { class: "pack-bar" }, link, btn, h("label", { class: "btn btn-gold", for: "add-pack-file" }, icon("upload"), "Choose file"), file);
+  makeDropTarget(bar, ([f]) => lookAtPack({ file: f }), (f) => /\.zip$/i.test(f.name));
+  return bar;
+}
+
+// Open a pack file or link to look through before adding it. Old .zips of someone's whole setup go to the Friends tab.
+async function lookAtPack({ file, url }, btn) {
+  const was = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = url ? "Downloading…" : "Opening…"; }
+  try {
+    const body = new FormData();
+    if (file) body.append("file", file);
+    const res = S.packsByRule ? await api("/api/sound-packs/look", { method: "POST", ...(file ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }) }) : { old: true };
+    if (res.pack) openPackPreview(res.pack);
+    else await importOldPack({ file, url });
+  } catch (e) { toast(e.message, "err", 8000); }
+  if (btn) { btn.disabled = false; btn.textContent = was; }
+}
+
+const yourSoundOn = (monitor) => S.config.rules.some((r) => hasSound(r) && sameMonitor(r.monitor, monitor));
+
+// A pack's rules, grouped like your own. `extra(rule)` goes at the end of each row.
+function packRuleGroups(id, rules, extra) {
+  return ruleGroups(id, sortRules(rules, "name"), "hero", "name", (r) => {
+    const d = describeTrigger(r.monitor);
+    return h("div", { class: "rule-row friend-rule" },
+      h("span", { class: `thumb ${d.square ? "square" : ""}`, style: d.img ? { backgroundImage: `url("${d.img}")` } : null }, d.glyph || ""),
+      h("span", { class: "trig" }, h("div", { class: "t" }, d.title), h("div", { class: "s" }, d.sub.split(" · ")[0])),
+      h("span", { class: "acts" }, soundClips(r).map((c, i, all) => h("span", { class: "chip" }, playButton(c.file, () => c.volume), all.length > 1 ? `${fileName(c.file)} · ${c.probability}%` : fileName(c.file)))),
+      extra?.(r) || h("span"));
+  });
+}
+const packAbout = (p) => [
+  p.description ? h("p", { class: "pack-about" }, p.description) : null,
+  p.credits ? h("p", { class: "hint pack-about" }, `Credits: ${p.credits}`) : null,
+  p.skipped ? h("p", { class: "insp-warn" }, `${plural(p.skipped, "trigger")} in it need${p.skipped === 1 ? "s" : ""} a newer Soundbo.`) : null,
+];
+
+function openPackPreview(p) {
+  const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const clash = p.rules.filter((r) => yourSoundOn(r.monitor)).length;
+  const add = h("button", { class: "btn btn-gold", onclick: async () => {
+    add.disabled = true;
+    try {
+      await packCall("POST", "/add", { id: p.id });
+      close();
+      S.tab = "packs";
+      S.packOpen = `added:${p.id}`;
+      toast(p.update ? `Updated ${p.name}` : clash === p.rules.length ? `Added ${p.name}. You already have a sound on all its triggers, so yours keep playing.`
+        : `Added ${p.name}. It plays from now on.`, "ok", 6000);
+      render();
+    } catch (e) { add.disabled = false; toast(`Couldn't add it: ${e.message}`, "err"); }
+  } }, icon("plus"), p.update ? "Update pack" : "Add pack");
+  const backdrop = h("div", { class: "modal-backdrop", onmousedown: (e) => { if (e.target === backdrop) close(); } },
+    h("div", { class: "modal pack-editor", role: "dialog", "aria-modal": "true", "aria-label": p.name },
+      h("div", { class: "modal-head" }, h("h2", {}, packLabel(p)), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
+      h("div", { class: "sb-fields pack-preview" },
+        h("p", { class: "hint" }, `${plural(p.rules.length, "rule")}${p.author ? ` · by ${p.author}` : ""}${p.source ? " · updates itself from its link" : ""}`),
+        ...packAbout(p),
+        clash ? h("p", { class: "hint" }, `You have your own sound for ${clash} of these. Yours keep${clash === 1 ? "s" : ""} playing; you can change that on the pack's page.`) : null,
+        ...packRuleGroups("preview", p.rules, (r) => (yourSoundOn(r.monitor) ? h("span", { class: "have" }, "Yours plays") : null))),
+      h("div", { class: "modal-foot" }, h("span", { style: { flex: 1 } }), h("button", { class: "btn btn-ghost", onclick: close }, "Cancel"), add)));
+  document.body.append(backdrop);
+  document.addEventListener("keydown", onKey);
+  add.focus();
+}
+
+function renderAddedPack(p) {
+  const taken = p.on ? p.rules.filter((r) => r.taken != null) : [];
+  const copy = (rules) => copyPackRules(p, rules);
+  return [
+    h("div", { class: "board-head pack-head" },
+      h("button", { class: "btn btn-sm btn-ghost", onclick: () => { S.packOpen = null; render(); } }, "‹ All packs"),
+      h("h1", {}, packLabel(p)), packSwitch(p),
+      p.source ? h("button", { class: "btn btn-sm", title: "Check its link for a newer version", onclick: (e) => {
+        e.target.disabled = true;
+        changePacks(`Couldn't update ${p.name}`, async () => toast((await packCall("POST", `/added/${p.id}/update`, {})).changed ? `Updated ${p.name}` : `${p.name} is up to date`, "ok"));
+      } }, "↻ Check for updates") : null,
+      h("button", { class: "btn btn-sm btn-ghost btn-danger", onclick: () => {
+        if (!confirm(`Remove ${p.name}?\n\nIts sounds and triggers are deleted from this PC. Rules you copied from it stay.`)) return;
+        S.packOpen = null;
+        changePacks(`Couldn't remove ${p.name}`, async () => { await packCall("DELETE", `/added/${p.id}`, {}); toast(`Removed ${p.name}`, "ok"); });
+      } }, "Remove")),
+    h("p", { class: "hint" }, `${plural(p.rules.length, "rule")}${p.author ? ` · by ${p.author}` : ""}`),
+    ...packAbout(p),
+    h("label", { class: "toggle pack-over", title: "On triggers where you both have a sound" },
+      h("input", { type: "checkbox", checked: p.over, onchange: (e) => { const over = e.target.checked; changePacks("Couldn't change that", () => packCall("PUT", `/added/${p.id}`, { over })); } }),
+      h("span", { class: "toggle-track" }), h("span", {}, "Play over my sounds")),
+    p.on ? null : h("p", { class: "insp-warn pack-note" }, "Switched off: nothing in this pack plays."),
+    taken.length ? h("p", { class: "hint" }, `${taken.length} of ${p.rules.length} ${taken.length === 1 ? "isn't" : "aren't"} playing, because you or another pack already have a sound there.`) : null,
+    h("div", { class: "section-title" }, "Rules", h("span", { class: "count" }, p.rules.length)),
+    ...packRuleGroups(`added:${p.id}`, p.rules, (r) => h("span", { class: "copy-choice" },
+      p.on && r.taken != null ? h("span", { class: "have" }, r.taken ? `${r.taken} plays` : "Yours plays") : null,
+      h("button", { class: "btn btn-sm btn-ghost", title: "Make this rule yours, to change its sound or volume", onclick: () => copy([r]) }, icon("copy"), "Copy to my rules"))),
+  ];
+}
+
+// Your own copy of a pack's rules, with their sounds in your library
+async function copyPackRules(p, rules) {
+  try {
+    const res = await api(`/api/sound-packs/added/${p.id}/copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rules: rules.map((r) => r.id) }) });
+    await refreshClips();
+    recordUndo();
+    for (const r of res.rules) {
+      const base = `${p.name}/${r.id}`;
+      let id = base;
+      for (let n = 2; S.config.rules.some((x) => x.id === id); n++) id = `${base}_${n}`;
+      S.config.rules.push({ ...r, id });
+    }
+    const step = recordUndo();
+    markDirty();
+    render();
+    toastUndo(`Copied ${res.rules.length === 1 ? describeTrigger(res.rules[0].monitor).title : plural(res.rules.length, "rule")} to your rules.`, step);
+  } catch (e) { toast(`Couldn't copy: ${e.message}`, "err"); }
+}
+
+// ---- Sharing a pack as a file ----
+
+function openSharePack(p) {
+  const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const rules = packRules(p), skip = new Set();
+  const inPack = (r) => new Set(membersOf(r).filter((m) => m.pack === p).map((m) => m.file));
+  const ready = (r) => hasSound(r) && [...inPack(r)].some(hasMedia);
+  const going = rules.filter(ready), off = rules.filter((r) => !ready(r));
+  const author = h("input", { type: "text", maxlength: 40, value: p.about?.author ?? S.sharing?.name ?? "", "aria-label": "Made by" });
+  const description = h("textarea", { rows: 2, maxlength: 500, placeholder: "What's it like?", "aria-label": "Description" });
+  const credits = h("textarea", { rows: 2, maxlength: 2000, placeholder: "Where the sounds are from", "aria-label": "Credits" });
+  description.value = p.about?.description || "";
+  credits.value = p.about?.credits || "";
+  const total = h("span", { class: "hint" });
+  const sync = () => { const n = going.length - skip.size; total.textContent = `${plural(n, "rule")} in the file`; btn.disabled = !n; };
+  const btn = h("button", { class: "btn btn-gold", onclick: async () => {
+    btn.disabled = true;
+    try {
+      if (isDirty()) await save();
+      const res = await fetch("/api/sound-packs/share", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: p.key, author: author.value, description: description.value, credits: credits.value, skip: [...skip] }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      const url = URL.createObjectURL(await res.blob());
+      const name = decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec(res.headers.get("Content-Disposition"))?.[1] || "Sound pack.zip");
+      h("a", { href: url, download: name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      close();
+      toast(`Saved ${name}. Send it to anyone: they drop it on their Sound packs tab.`, "ok", 8000);
+      loadPacks();
+    } catch (e) { btn.disabled = false; toast(`Couldn't make the file: ${e.message}`, "err"); }
+  } }, icon("save"), "Save file");
+  const backdrop = h("div", { class: "modal-backdrop", onmousedown: (e) => { if (e.target === backdrop) close(); } },
+    h("div", { class: "modal pack-editor", role: "dialog", "aria-modal": "true", "aria-label": `Share ${p.name}` },
+      h("div", { class: "modal-head" }, h("h2", {}, `Share ${p.name}`), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
+      h("div", { class: "sb-fields pack-preview" },
+        h("p", { class: "hint" }, "Makes one .zip with these rules and their sounds. Whoever adds it hears them straight away. Lights and webhooks stay out of it."),
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "Made by"), author),
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "About"), description),
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "Credits"), credits),
+        p.loose.length ? h("p", { class: "insp-warn" }, `Left out, because no rule plays ${p.loose.length === 1 ? "it" : "them"}: ${p.loose.map((s) => fileName(s.file)).join(", ")}`) : null,
+        off.length ? h("p", { class: "insp-warn" }, `Left out, because the sound is turned off or missing: ${off.map((r) => describeTrigger(r.monitor).title).join(", ")}`) : null,
+        h("div", { class: "pack-picks" }, going.map((r) => {
+          const d = describeTrigger(r.monitor);
+          return h("div", { class: "pack-pick" }, h("label", {},
+            h("input", { type: "checkbox", checked: true, onchange: (e) => { if (e.target.checked) skip.delete(r.id); else skip.add(r.id); sync(); } }),
+            h("span", { class: "n" }, h("strong", {}, d.title), h("span", { class: "u" }, ` ${d.sub.split(" · ")[0]}`)),
+            h("span", { class: "n snd" }, [...inPack(r)].filter(hasMedia).map(fileName).join(", "))));
+        }))),
+      h("div", { class: "modal-foot" }, total, h("span", { style: { flex: 1 } }), h("button", { class: "btn btn-ghost", onclick: close }, "Cancel"), btn)));
+  document.body.append(backdrop);
+  document.addEventListener("keydown", onKey);
+  sync();
 }
 
 const packPeople = (p) => [...new Set(p.people)].map((n) => (p.mine && n === S.sharing?.name ? "you" : n)).join(", ");
@@ -1011,7 +1210,8 @@ function renderPack(p) {
     h("div", { class: "board-head pack-head" },
       h("button", { class: "btn btn-sm btn-ghost", onclick: () => { S.packOpen = null; render(); } }, "‹ All packs"),
       h("h1", {}, packLabel(p)), packSwitch(p),
-      h("button", { class: "btn btn-sm", onclick: () => openPackEditor(p) }, icon("pencil"), p.mine ? "Edit" : "Add rules")),
+      h("button", { class: "btn btn-sm", onclick: () => openPackEditor(p) }, icon("pencil"), p.mine ? "Edit" : "Add rules"),
+      p.mine && rules.length ? h("button", { class: "btn btn-sm btn-gold", title: "Save this pack as a file to send to anyone", onclick: () => openSharePack(p) }, icon("upload"), "Share") : null),
     p.on ? null : h("p", { class: "insp-warn pack-note" }, "Switched off: these rules play no sound in your games. Soundboard clicks and previews still do."),
     h("div", { class: "section-title" }, "Rules", h("span", { class: "count" }, rules.length)),
     ...(rules.length ? ruleGroups(`pack:${p.key}`, sortRules(rules, "name"), "hero", "name", (r) => ruleRow(r, p))
@@ -1022,7 +1222,10 @@ function renderPack(p) {
         h("span", { class: "n", title: fileName(s.file) }, fileName(s.file)),
         h("span", { class: "u" }, S.sharing?.enabled ? (s.mine ? "you" : s.by.join(", ")) : "")))) ] : null,
     missing.length ? [h("div", { class: "section-title" }, "From friends, not in your rules", h("span", { class: "count" }, missing.length)),
-      h("p", { class: "hint" }, "Copy the ones you like in the Friends tab."),
+      h("label", { class: "toggle pack-over" },
+        h("input", { type: "checkbox", checked: p.using, onchange: (e) => { const on = e.target.checked; changePacks("Couldn't change that", () => packCall("PUT", "/use", { key: p.key, on })); } }),
+        h("span", { class: "toggle-track" }), h("span", {}, "Play these too, and follow their changes")),
+      h("p", { class: "hint" }, "Where you have your own sound on the same trigger, yours plays. To change one, copy it in the Friends tab."),
       h("div", { class: "rule-list" }, missing.map((t) => {
         const d = describeTrigger(t.monitor);
         return h("div", { class: "rule-row friend-rule" },
@@ -2442,10 +2645,10 @@ function copyFriendRules(friend, rules, { replace = false, merge: asVariant = fa
 
 function renderFriends() {
   const packInput = h("input", { type: "file", accept: ".zip,application/zip", id: "pack-input", hidden: true });
-  packInput.addEventListener("change", () => packInput.files[0] && importPackFile(packInput.files[0]));
-  const head = h("div", { class: "board-head" }, h("h1", {}, "Friends & packs"),
-    h("a", { class: "btn btn-sm", href: "/api/pack/export", download: "", title: "Download your rules, soundboard clips and their sounds as one .zip" }, "⇩ Export my pack"),
-    h("label", { class: "btn btn-sm", for: "pack-input", title: "Add a friend's .zip pack" }, icon("upload"), "Import pack"), packInput,
+  packInput.addEventListener("change", () => packInput.files[0] && lookAtPack({ file: packInput.files[0] }));
+  const head = h("div", { class: "board-head" }, h("h1", {}, "Friends"),
+    h("a", { class: "btn btn-sm", href: "/api/pack/export", download: "", title: "Download your rules, soundboard clips and their sounds as one .zip" }, "⇩ Export everything"),
+    h("label", { class: "btn btn-sm", for: "pack-input", title: "Add a .zip a friend exported, to copy rules from" }, icon("upload"), "Import"), packInput,
     S.sharing?.enabled ? h("button", { class: "btn btn-sm", title: "Check the shared folder for changes", onclick: async () => { await Promise.all([loadSharing(), refreshClips()]); render(); } }, "↻ Refresh") : null);
   if (!S.sharing) return [head, h("p", { class: "hint" }, "Loading…")];
   if (S.shareSetup) return [head, renderShareSetup()];
@@ -2458,11 +2661,11 @@ function renderFriends() {
   const addBtn = h("button", { class: "btn btn-gold", onclick: () => useInviteLink(link.value, addBtn) }, "Join");
   link.addEventListener("keydown", (e) => { if (e.key === "Enter") addBtn.click(); });
   const packBar = h("div", { class: "pack-bar" }, link, addBtn);
-  makeDropTarget(packBar, ([f]) => importPackFile(f), (f) => /\.zip$/i.test(f.name));
-  out.push(h("div", { class: "section-title" }, "Libraries & packs", h("span", { class: "count" }, sh.packs.length)));
+  makeDropTarget(packBar, ([f]) => lookAtPack({ file: f }), (f) => /\.zip$/i.test(f.name));
+  out.push(h("div", { class: "section-title" }, "Libraries & exports", h("span", { class: "count" }, sh.packs.length)));
   out.push(packBar);
   if (S.join) out.push(renderJoin());
-  else out.push(h("p", { class: "hint" }, "Got a link from a friend? Paste it here. A library link needs nothing else installed and stays up to date by itself. You can also drop a pack .zip on this box."));
+  else out.push(h("p", { class: "hint" }, "Got a link from a friend? Paste it here. A library link needs nothing else installed and stays up to date by itself. You can also drop a .zip they exported on this box."));
   for (const p of sh.packs) out.push(renderFriend(p));
 
   // Shared folder: automatic two-way sync for people running Google Drive for desktop
@@ -2493,10 +2696,12 @@ function renderFriends() {
   return out;
 }
 
-async function importPackFile(file) {
-  const form = new FormData();
-  form.append("file", file);
-  await finishPackImport(api("/api/packs", { method: "POST", body: form }));
+// A .zip of someone's whole setup, or a group's library: listed in the Friends tab, to copy rules from
+async function importOldPack({ file, url }) {
+  const body = new FormData();
+  if (file) body.append("file", file);
+  S.tab = "friends";
+  await finishPackImport(api("/api/packs", { method: "POST", ...(file ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }) }));
 }
 
 const isFolderLink = (url) => /\/folders\//.test(url);
@@ -2506,7 +2711,7 @@ async function useInviteLink(url, btn) {
   if (!url) return;
   if (!isFolderLink(url)) {
     S.join = null;
-    return importPackLink(url, btn);
+    return lookAtPack({ url }, btn);
   }
   S.join = { link: url, name: S.join?.name ?? S.sharing.name, status: "checking" };
   render();
@@ -2579,7 +2784,7 @@ function renderInvite() {
   if (inv.loading) return h("div", { class: "share-card invite" }, h("div", { class: "share-who" }, "Preparing invite links…"), close);
   if (inv.error) return h("div", { class: "share-card invite" }, h("p", { class: "insp-warn" }, inv.error), close);
   const linkRow = (url, what) => h("div", { class: "invite-link" }, h("code", {}, url), h("button", { class: "btn btn-sm", onclick: () => copyText(url, what) }, "Copy"));
-  const message = (url) => `Join our Dota sounds in Soundbo: open the app → Friends & packs → paste this link → Join.\n${url}`;
+  const message = (url) => `Join our Dota sounds in Soundbo: open the app → Friends → paste this link → Join.\n${url}`;
   const reader = inv.library_link
     ? [linkRow(inv.library_link, "the library link"),
       inv.library_public
@@ -2600,15 +2805,6 @@ function renderInvite() {
           h("a", { class: "btn btn-sm", href: inv.folder_link, target: "_blank", rel: "noopener" }, "Open the folder in Drive")]
         : h("p", { class: "hint" }, "Share the shared folder with them as Editor; they pick it under Set up.")),
     close);
-}
-
-async function importPackLink(url, btn) {
-  if (!url.trim()) return;
-  btn.disabled = true;
-  btn.textContent = "Downloading…";
-  await finishPackImport(api("/api/packs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: url.trim() }) }));
-  btn.disabled = false;
-  btn.textContent = "Join";
 }
 
 async function finishPackImport(request) {
@@ -3281,7 +3477,13 @@ function liveTiles(p, map, m, e) {
   STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
 }
 
-const liveRule = (id) => S.config.rules.find((r) => r.id === id);
+function liveRule(id) {
+  if (!id.startsWith("pack:")) return S.config.rules.find((r) => r.id === id);
+  // "pack:<id>/<rule>" from an added pack, "pack:<friend>:<pack>/<rule>" from a friend's
+  const slash = id.indexOf("/"), from = id.slice(5, slash), rule = id.slice(slash + 1);
+  return S.installed.find((p) => p.id === from)?.rules.find((r) => r.id === rule)
+    || S.packs.flatMap((p) => p.triggers.filter((t) => `${t.by}:${p.key.replaceAll("/", "_")}` === from && t.id === rule))[0];
+}
 
 // The latest sounds, newest first, with what set each off
 function liveSounds(sounds) {

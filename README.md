@@ -46,27 +46,32 @@ The ⏻ button at the top right turns the app off: it stops the server and frees
 
 ### Sharing with friends
 
-The **Friends & packs** tab shares sounds, soundboard clips and rules. Everyone keeps their own rules. For each friend or pack you can:
+The **Friends** tab shares sounds, soundboard clips and rules. Everyone keeps their own rules. For each friend you can:
 
 - **Copy** a rule into yours. If you already have a sound for that trigger, you choose **Replace mine** (only the sound changes; your lights stay) or **Add as variant** (their sound joins yours as a variant, and one is picked at random).
 - **Copy all** on a group (a hero, say) copies its rules for triggers you don't have yet. **Replace all** also puts their sounds in place of yours on the ones you do.
-- Turn on **Play their sounds too**. Their sounds then fill in triggers you don't have a sound for. Your own sound always wins, so two sounds never play at once.
 
 Lights, webhooks (they can hold API keys), logs and light passwords always stay on your computer.
 
 **The quick way: admins and listeners.** One or two people (the admins) add and edit the sounds through a shared Google Drive folder. Everyone else just listens, with nothing to install.
 
-- **Listeners:** paste the *library link* an admin sent into the box at the top of **Friends & packs** and press **Join**. The group's sounds play in your games straight away and update by themselves every 30 minutes.
+- **Listeners:** paste the *library link* an admin sent into the box at the top of **Friends** and press **Join**, then copy the rules you like. The library updates by itself every 30 minutes.
 - **Admins** keep the library current without doing anything: every admin's app writes `Soundbo library.zip` into the shared folder whenever someone changes their rules or clips. It holds everyone's sound rules and soundboard clips with their sounds. In the editor, **Invite friends** shows both links and checks the library link works. Before listeners can open it, set its sharing to *Anyone with the link* in Drive once.
 - **New admins** need [Google Drive for desktop](https://www.google.com/drive/download/) and the folder shared with them as **Editor**. They paste the folder link from **Invite friends** (or from Drive's share email) into the same box. The app tells them what's left to do: install Drive, then add the folder to My Drive (**Organize → Add shortcut**). It joins by itself once the folder appears on their computer, and then fetches the sounds so the first one doesn't play late.
 
-**Switching sounds on and off.** Group sounds that belong together in the **Sound packs** tab, such as *Metal*, then switch the whole pack from **Packs** in the top bar. Friends in the same shared folder see your packs and can add to them, but switching one only changes what plays for you.
+**Sound packs.** A pack is a themed set of your rules, such as *Metal* or *Invoker*: each trigger with its sounds, switched on or off as one thing from **Packs** in the top bar. Make one from rules you already have:
+- Pick an idea on the **Sound packs** tab: the rules you copied from a friend, all items, all game events, or one of your heroes.
+- In **All rules**, press **Make pack** on a group, or **Select for a pack** and tick the rules you want.
 
-**Sharing a .zip.** **Export my pack** downloads one `.zip` with your own rules, soundboard clips and the sounds they use.
+Friends in the same shared folder see your packs and can add to them, but switching one only changes what plays for you. Where a friend's pack has rules you don't, **Play these too** plays them without copying.
+
+**Sending a pack to anyone.** **Share** on a pack's page saves it as one `.zip`. Whoever gets it drops it on their **Sound packs** tab (or pastes a link to it), looks through it and presses **Add pack**. It plays straight away with nothing to set up, and removing it leaves nothing behind. If they already have their own sound on a trigger, theirs plays, unless they turn on **Play over my sounds**. A pack added from a link updates itself. Lights and webhooks are never in the file. Sounds you don't own the rights to are fine between friends, but don't publish them.
+
+**Exporting everything.** **Export everything** in the Friends tab downloads one `.zip` with all your rules, soundboard clips and the sounds they use, for a friend to copy rules from.
 - **Sharing yours:** upload the `.zip` to Google Drive in your browser and set its access to *Anyone with the link*. Then send the link.
 - **Adding a friend's:** paste their link into the Friends tab, or drop their `.zip` on it.
-- **Updates:** packs added from a link are checked for updates every 30 minutes. To publish an update, open the file in Drive and use **Manage versions** to upload the new `.zip`, so the link stays the same. Dropbox links and plain https links work too.
-- **Name clashes:** a pack's sound whose name clashes with a different sound you already have is stored under a new name, such as `wow (2).mp3`.
+- **Updates:** ones added from a link are checked for updates every 30 minutes. To publish an update, open the file in Drive and use **Manage versions** to upload the new `.zip`, so the link stays the same. Dropbox links and plain https links work too.
+- **Name clashes:** a sound whose name clashes with a different sound you already have is stored under a new name, such as `wow (2).mp3`.
 
 **Shared folder by hand.** Instead of a folder link, admins can also pick the folder under **Set up**. Google Drive, Dropbox, OneDrive and iCloud folders are listed automatically.
 

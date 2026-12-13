@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from src import media, sharing, sound_packs
+from src import installed_packs, media, sharing, sound_packs
 from src.config_ui.pack_routes import setup_packs
 from src.rules.actions import SoundExecutor
 from src.rules.actions.base import ActionBinding
@@ -56,6 +56,10 @@ def _rules(**rules):
 
 def _cast(ability):
     return {"type": "ability", "target": ability, "event": "COOLDOWN_STARTED"}
+
+
+def _clips(*sounds):
+    return [{"file": f"media/{s}.mp3", "probability": 100 if i == 0 else 0, "volume": 100} for i, s in enumerate(sounds)]
 
 
 def _muted():
@@ -157,7 +161,7 @@ def test_renamed_sound_stays_in_its_pack(home):
     sound_packs.files_renamed({"media/c.mp3": "media/c2.mp3"}, keep_old=True)
     _rules(blink=("blink", "c2", "d"))
     [published] = sound_packs.published()
-    assert published["rules"][0]["files"] == ["media/c2.mp3"]
+    assert [c["file"] for c in published["rules"][0]["clips"]] == ["media/c2.mp3"]
     assert "media/c.mp3" in published["files"]
 
 
@@ -173,9 +177,9 @@ def test_same_named_packs_combine(home):
     _rules(mine=("x", "a"), copied=("y", "b"), other=("z", "b"))
     sound_packs.save_pack("Metal", "", [], rules=[{"id": "mine"}])
     theirs = FriendPack(name="metal", emoji="🤘", files=["media/loose.mp3"], rules=[
-        {"id": "r1", "monitor": _cast("y"), "files": ["media/b.mp3"]},
-        {"id": "r2", "monitor": _cast("not mine"), "files": ["media/c.mp3"]},
-        {"id": "r3", "monitor": _cast("x"), "files": ["media/not your sound.mp3"]},
+        {"id": "r1", "monitor": _cast("y"), "clips": _clips("b")},
+        {"id": "r2", "monitor": _cast("not mine"), "clips": _clips("c")},
+        {"id": "r3", "monitor": _cast("x"), "clips": _clips("not your sound")},
     ])
     sound_packs.set_friends({"Ashwin": [theirs]})
     [pack] = sound_packs.overview("Me")
@@ -205,7 +209,7 @@ def test_publishing_adds_only_the_packs_and_never_on_or_off(home, monkeypatch):
     after = json.loads((folder / "people" / "Me.json").read_text())
     assert after["packs"] == [{
         "name": "Metal", "emoji": "🤘", "files": ["media/loose.mp3", "media/a.mp3"],  # every sound, for older versions
-        "rules": [{"id": "blink", "monitor": _cast("blink"), "files": ["media/a.mp3"]}],
+        "rules": [{"id": "blink", "monitor": _cast("blink"), "clips": _clips("a")}],
     }]
     assert "off" not in json.dumps(after["packs"])
     same = {k for k in before if k not in ("updated", "packs")}
@@ -216,8 +220,8 @@ def test_reads_friends_files_with_and_without_packs(home, monkeypatch):
     folder = _share(home, monkeypatch, Old={}, Ashwin={"packs": [
         {"name": "Metal", "files": ["media/a.mp3"], "new_field": 1}, {"name": ""}, "junk", {"name": "Zeed", "files": "nope"},
         {"name": "New", "files": ["media/a.mp3", "media/b.mp3", "media/c.mp3"], "rules": [
-            {"id": "r", "monitor": _cast("x"), "files": ["media/a.mp3"]},
-            {"id": "later", "monitor": {"type": "from_the_future"}, "files": ["media/b.mp3"]}, "junk"]},
+            {"id": "r", "monitor": _cast("x"), "clips": _clips("a")},
+            {"id": "later", "monitor": {"type": "from_the_future"}, "clips": _clips("b")}, "junk"]},
     ]})
     (folder / "people" / "Syncing.json").write_text("{half")
     packs = sharing.friend_packs()
@@ -319,7 +323,7 @@ async def test_api(home, monkeypatch):
     monkeypatch.setattr(sharing, "publish_safely", lambda: published.append(1))
     muted = []
     app = web.Application()
-    setup_packs(app, lambda: muted.append(_muted()))
+    setup_packs(app, lambda: muted.append(_muted()), installed_packs.Merged, None)
     async with TestClient(TestServer(app)) as client:
         r = await client.put("/api/sound-packs", json={"name": "Metal", "emoji": "🤘", "rules": [{"id": "blink"}]})
         assert (await r.json())["packs"][0]["key"] == "metal"

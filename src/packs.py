@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 import aiohttp
 import certifi
 
-from src.config_ui.files import AUDIO_EXTENSIONS
+from src.config_ui.files import AUDIO_EXTENSIONS, MAX_PACK_BYTES, MAX_SOUND_BYTES, MAX_SOUNDS
 from src.media import media_dir, media_ref, resolve, unique_path
 from src.rules.config import ActionType, sound_refs
 
@@ -37,9 +37,6 @@ PACKS_DIR = Path("packs")
 RULES_PATH = Path("rules.json")
 SOUNDBOARD_PATH = Path("soundboard.json")
 FORMAT = 1
-MAX_PACK_BYTES = 200 * 1024 * 1024
-MAX_SOUND_BYTES = 25 * 1024 * 1024
-MAX_SOUNDS = 500
 
 
 class PackError(ValueError):

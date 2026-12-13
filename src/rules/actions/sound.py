@@ -60,7 +60,7 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         for binding in self._bindings.get(event.key, []):
             if self._muted and not self._audible(binding):
                 # Before the queue, so silent sounds don't count as a burst or as chattiness
-                logger.info(f"{describe(binding, event)} -> {binding.action.type} skipped (sound pack off)")
+                logger.info(f"{describe(binding, event)} -> {binding.action.type} skipped (muted by a sound pack)")
                 continue
             self._queue.put_nowait((binding, event))
 

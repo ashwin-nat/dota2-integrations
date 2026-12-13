@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 RULES_PATH = Path("rules.json")
 
-from src import dota_setup, live, osutil, packs, sharing, sound_packs, stats, translate, tray
+from src import dota_setup, installed_packs, live, osutil, packs, sharing, sound_packs, stats, translate, tray
 from src.config_ui import setup_config_ui
 from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
 from src.lighting import load_lighting_controller
@@ -64,6 +64,7 @@ async def main(
 
     sharing.load()
     sound_packs.load()
+    installed_packs.load()
     if (friends := sharing.friend_packs()) is not None:
         sound_packs.set_friends(friends)
     try:
@@ -93,11 +94,21 @@ async def main(
     bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
     sound_executor = SoundExecutor(sound, bus, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
-    sound_packs.set_rules(rules_config.rules)
-    sound_executor.set_muted(sound_packs.muted())
+    own_rules = rules_config.rules
+    sound_packs.set_rules(own_rules)
     executors: list[ActionExecutor] = [LightExecutor(arbiter), sound_executor, WebhookExecutor()]
     executor_by_type = {e.action_type: e for e in executors}
-    compiled = compile_rules(rules_config.rules, bus, executor_by_type)
+
+    def merge_packs() -> installed_packs.Merged:
+        """What added packs play next to your rules now; also mutes what is off or played over."""
+        friends = [installed_packs.Source(*s) for s in sound_packs.friends_rules()]
+        muted = sound_packs.muted()
+        merged = installed_packs.merge(own_rules, muted, friends)
+        sound_executor.set_muted(muted | merged.muted)
+        return merged
+
+    merged = merge_packs()
+    compiled = compile_rules([*own_rules, *merged.rules], bus, executor_by_type)
     state = GameState(compiled, bus, arbiter)
     use_stats = stats.UseStats(bus)
     stats_store = stats.StatsStore()
@@ -122,20 +133,29 @@ async def main(
 
     def reload_rules(config: RulesConfig) -> bool:
         """Recompile rules saved from the editor. Returns True if a restart is still needed."""
-        bus.reset()
-        for executor in executors:
-            executor.reset()
-        arbiter.clear_all()
-        sound_packs.set_rules(config.rules)
-        apply_packs()
-        state.set_compiled_rules(compile_rules(config.rules, bus, executor_by_type))
+        nonlocal own_rules, merged
+        own_rules = config.rules
+        sound_packs.set_rules(own_rules)
+        merged = merge_packs()
+        recompile()
         sound.set_default_volume(config.sound.volume / 100)
         sound_executor.configure_filter(config.sound.drop_ratio, config.sound.min_interval)
         # The lighting driver is built once at startup
         return config.lighting != rules_config.lighting
 
+    def recompile() -> None:
+        bus.reset()
+        for executor in executors:
+            executor.reset()
+        arbiter.clear_all()
+        state.set_compiled_rules(compile_rules([*own_rules, *merged.rules], bus, executor_by_type))
+
     def apply_packs() -> None:
-        sound_executor.set_muted(sound_packs.muted())
+        """A pack was added, removed, switched or changed."""
+        nonlocal merged
+        before, merged = merged.rules, merge_packs()
+        if merged.rules != before:
+            recompile()  # only when needed: it starts every monitor afresh
 
     async def watch_friends() -> None:
         """Switch to the shared folder once it appears (Drive mounted late), and pick up friends' sound packs."""
@@ -189,6 +209,13 @@ async def main(
                         logger.info(f"Pack {pack['name']!r} updated from its link")
                 except Exception as e:
                     logger.warning(f"Could not check pack {pack['name']!r} for updates: {e}")
+            for pack_id, link in installed_packs.linked():
+                try:
+                    if await installed_packs.update(pack_id, await packs.download(link), sound.check):
+                        logger.info(f"Sound pack {pack_id} updated from its link")
+                        apply_packs()
+                except Exception as e:
+                    logger.warning(f"Could not check sound pack {pack_id} for updates: {e}")
             await asyncio.sleep(30 * 60)
 
     async def ingest() -> None:
@@ -226,7 +253,7 @@ async def main(
         asyncio.create_task(
             serve(
                 queue,
-                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, stats_store, live_match, shutdown=stop.set, recording=recorder is not None, on_packs_change=apply_packs),
+                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, stats_store, live_match, shutdown=stop.set, recording=recorder is not None, on_packs_change=apply_packs, packs_playing=lambda: merged),
                 on_started=_open_editor,
                 recorder=recorder,
                 state=state,

@@ -11,6 +11,7 @@ Everything is kept in sound_packs.json:
     friends   what friends published, as last seen. Kept so a pack that is off stays off while
               the shared folder isn't there (Google Drive not started yet).
     off       the packs you switched off. Never published.
+    using     the packs where friends' rules you don't have play too. Never published.
 
 Packs with the same name (ignoring case) are one pack holding everyone's rules. A friend's pack
 covers your rules that play one of its sounds on the same trigger, which is what copying makes.
@@ -19,11 +20,13 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from src.rules.config import AnyMonitor, PlaySoundAction, Rule, trigger_key
+from src.media import resolve
+from src.rules.config import AnyMonitor, PlaySoundAction, Rule, SoundClip, trigger_key
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +52,11 @@ class PackTrigger(BaseModel):
     """One of a friend's rules in a pack: what sets it off and the sounds of it that are in the pack."""
     id: str = ""
     monitor: AnyMonitor
-    files: list[str]
+    clips: list[SoundClip] = Field(min_length=1)
+
+    @property
+    def files(self) -> list[str]:
+        return [c.file for c in self.clips]
 
 
 class _Pack(BaseModel):
@@ -72,8 +79,17 @@ class _Pack(BaseModel):
         return pack_key(self.name)
 
 
+class About(BaseModel):
+    """What you said about a pack when you shared it as a file. Never published to the shared folder."""
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex)  # the same in every version you share
+    author: str = Field(default="", max_length=40)
+    description: str = Field(default="", max_length=500)
+    credits: str = Field(default="", max_length=2000)
+
+
 class SoundPack(_Pack):
     """Your share of a pack."""
+    about: About | None = None
     rules: list[PackRule] = Field(default_factory=list, max_length=2000)
 
 
@@ -86,6 +102,7 @@ class _Store(BaseModel):
     mine: list[SoundPack] = Field(default_factory=list)
     friends: dict[str, list[FriendPack]] = Field(default_factory=dict)
     off: list[str] = Field(default_factory=list)
+    using: list[str] = Field(default_factory=list)  # packs whose friends' rules play without copying them
 
 
 _store = _Store()
@@ -123,6 +140,18 @@ def _covers(pack: SoundPack | FriendPack) -> list[tuple[Rule, list[str]]]:
     return out
 
 
+def _only(rule: Rule, files: list[str]) -> list[SoundClip]:
+    """A rule's clips with only these sounds, their odds scaled back up to 100. Empty if its sound is turned off."""
+    clips = [c for a in rule.actions if isinstance(a, PlaySoundAction) and a.enabled for c in a.clips if c.file in files]
+    total = sum(c.probability for c in clips)
+    odds = [c.probability * 100 / total if total else 100 / len(clips) for c in clips]
+    whole = [int(o) for o in odds]
+    # Rounding leaves a few points over: to the ones that lost most
+    for i in sorted(range(len(odds)), key=lambda i: whole[i] - odds[i])[:100 - sum(whole)]:
+        whole[i] += 1
+    return [c.model_copy(update={"probability": p}) for c, p in zip(clips, whole)]
+
+
 def load() -> None:
     global _store
     _store = _Store()
@@ -151,7 +180,8 @@ def published() -> list[dict]:
         out.append({
             "name": p.name, "emoji": p.emoji,
             "files": list(dict.fromkeys([*p.files, *(f for _, files in covers for f in files)])),
-            "rules": [{"id": rule.id, "monitor": rule.monitor.model_dump(mode="json"), "files": files} for rule, files in covers],
+            "rules": [{"id": rule.id, "monitor": rule.monitor.model_dump(mode="json"), "clips": [c.model_dump() for c in clips]}
+                      for rule, files in covers if (clips := _only(rule, files))],
         })
     return out
 
@@ -168,8 +198,9 @@ def parse_published(raw: object) -> list[FriendPack]:
         rules = item.get("rules")
         for rule in rules if isinstance(rules, list) else []:
             # Their sounds on a trigger count for that trigger only, even one this version doesn't know
-            files = rule.get("files") if isinstance(rule, dict) else None
-            pack.files = [f for f in pack.files if f not in (files if isinstance(files, list) else [])]
+            clips = rule.get("clips") if isinstance(rule, dict) else None
+            files = [c.get("file") for c in clips if isinstance(c, dict)] if isinstance(clips, list) else []
+            pack.files = [f for f in pack.files if f not in files]
             try:
                 pack.rules.append(PackTrigger.model_validate(rule))
             except ValidationError:
@@ -203,11 +234,14 @@ def overview(my_name: str) -> list[dict]:
         for p in theirs:
             pack = packs.setdefault(p.key, {
                 "key": p.key, "name": p.name, "emoji": "", "on": p.key not in _store.off, "mine": False, "people": [],
+                "using": p.key in _store.using, "about": None,
                 "sounds": {}, "members": {}, "triggers": [],
             })
             pack["emoji"] = pack["emoji"] or p.emoji
             pack["mine"] = pack["mine"] or person is None
             pack["people"].append(person or my_name)
+            if isinstance(p, SoundPack) and p.about:
+                pack["about"] = p.about.model_dump(exclude={"id"})
 
             def add(entries: dict, key: object, **entry: str) -> None:
                 found = entries.setdefault(key, {**entry, "mine": False, "by": []})
@@ -225,7 +259,7 @@ def overview(my_name: str) -> list[dict]:
                 for t in p.rules:
                     for f in t.files:
                         add(pack["sounds"], f, file=f)
-                    pack["triggers"].append({"by": person, **t.model_dump(mode="json")})
+                    pack["triggers"].append({"by": person, "files": t.files, **t.model_dump(mode="json")})
     return [
         {**p, "sounds": sorted(p["sounds"].values(), key=lambda s: s["file"].lower()), "members": list(p["members"].values())}
         for p in sorted(packs.values(), key=lambda p: p["key"])
@@ -264,6 +298,7 @@ def save_pack(name: str, emoji: str, files: list[str], old_key: str | None = Non
     if at is None:
         _store.mine.append(pack)
     else:
+        pack.about = _store.mine[at].about
         _store.mine[at] = pack
     if old_key and old_key != pack.key and old_key in _store.off:
         # A renamed pack stays off; the old name too if friends still use it
@@ -283,6 +318,7 @@ def delete_pack(key: str) -> None:
 def _forget_gone() -> None:
     known = _known_keys()
     _store.off = sorted({k for k in _store.off if k in known})
+    _store.using = sorted({k for k in _store.using if k in known})
 
 
 def switch(key: str, on: bool) -> None:
@@ -290,6 +326,53 @@ def switch(key: str, on: bool) -> None:
         raise PackError("That pack no longer exists")
     _store.off = sorted((set(_store.off) - {key}) | (set() if on else {key}))
     _save()
+
+
+def use_friends(key: str, on: bool) -> None:
+    """Play friends' rules in a pack that you don't have, without copying them."""
+    if key not in _known_keys():
+        raise PackError("That pack no longer exists")
+    _store.using = sorted((set(_store.using) - {key}) | ({key} if on else set()))
+    _save()
+
+
+def friends_rules() -> list[tuple[str, str, list[Rule]]]:
+    """(id, friend, rules) for every friend's share of a pack that is used like that and switched on."""
+    return [
+        (f"{person}:{p.key.replace('/', '_')}", person, [
+            Rule.model_validate({"id": t.id or str(i), "monitor": t.monitor, "actions": [{"type": "play_sound", "clips": t.clips}]},
+                                context={"allow_missing_sounds": True})
+            for i, t in enumerate(p.rules) if sum(c.probability for c in t.clips) == 100])
+        for person, theirs in sorted(_store.friends.items(), key=lambda f: f[0].lower()) for p in theirs
+        if p.key in _store.using and p.key not in _store.off
+    ]
+
+
+def to_share(key: str, about: dict, skip: list[str]) -> tuple[dict, list[Rule]]:
+    """What goes in a pack's file: its details and your rules in it, with only the sounds that are in the pack.
+
+    `skip` are rule ids to leave out. The details are remembered for the next version.
+    """
+    shares = [p for packs in [_store.mine, *_store.friends.values()] for p in packs if p.key == key]
+    mine = next((p for p in _store.mine if p.key == key), None)
+    if mine is None:
+        raise PackError("You can only share packs you have rules in")
+    try:
+        mine.about = About.model_validate({**about, "id": (mine.about or About()).id})
+    except ValidationError as e:
+        raise PackError(f"The {e.errors()[0]['loc'][0]} is too long") from e
+    _save()
+    files: dict[str, list[str]] = {}
+    for p in shares:
+        for rule, some in _covers(p):
+            files.setdefault(rule.id, []).extend(some)
+    rules = []
+    for rule in _rules:
+        clips = _only(rule, [f for f in files.get(rule.id, []) if resolve(f).is_file()])
+        if clips and rule.id not in skip:
+            rules.append(rule.model_copy(update={"actions": [PlaySoundAction(type="play_sound", clips=clips)]}))
+    emoji = next((p.emoji for p in [mine, *shares] if p.emoji), "")
+    return {"name": mine.name, "emoji": emoji, **mine.about.model_dump()}, rules
 
 
 def files_renamed(renamed: dict[str, str], keep_old: bool) -> None:
