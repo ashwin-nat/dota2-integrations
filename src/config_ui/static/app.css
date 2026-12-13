@@ -112,12 +112,23 @@ button, input, select { font: inherit; color: inherit; }
 .pack-text .s { font-size: 13px; color: var(--muted); }
 .pack-head h1 { margin-right: 4px; }
 .pack-note { margin: 8px 0 0; }
-.modal.pack-editor { width: min(620px, 100%); }
+.modal.pack-editor { width: min(760px, 100%); }
 .pack-filter { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .pack-filter input { flex: 1 1 200px; min-width: 0; }
-.pack-picks { height: 320px; overflow-y: auto; margin-top: 8px; padding: 4px; background: #0b0e12; border: 1px solid var(--line); border-radius: var(--radius); }
+.pack-picks { height: clamp(220px, 46vh, 560px); overflow-y: auto; margin-top: 8px; padding: 4px; background: #0b0e12; border: 1px solid var(--line); border-radius: var(--radius); }
 .pack-pick { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: var(--radius); }
 .pack-pick:hover { background: var(--panel-2); }
+.pack-picks, .pick-all { user-select: none; }
+.pick-all { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 0 11px; cursor: pointer; }
+.pick-all .u { color: var(--muted); font-size: 12px; }
+.pick-tip { margin-left: auto; }
+.pick-group > summary { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 3px 6px; cursor: pointer; border-radius: var(--radius); list-style: none; }
+.pick-group > summary::-webkit-details-marker { display: none; }
+.pick-group > summary::after { content: "▸"; color: var(--muted); }
+.pick-group[open] > summary::after { content: "▾"; }
+.pick-group > summary:hover { background: var(--panel-2); }
+.pick-group .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-group .pack-pick { margin-left: 24px; }
 .pack-pick label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .pack-pick .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pack-pick .u { font-size: 12px; color: var(--muted); white-space: nowrap; }

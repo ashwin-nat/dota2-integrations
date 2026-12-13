@@ -957,6 +957,44 @@ function renderPack(p) {
 }
 
 // Make a pack, or choose which sounds you have in one. Friends' sounds are ticked and locked: only they can remove them.
+const PICK_GROUPS = [["hero", "By hero & type"], ["pack", "By sound pack"], ["friend", "By friend"], ["none", "No groups"]];
+
+// Sounds split into groups for the pack editor. A sound can be in several. `editing` is the pack being edited.
+function groupSounds(files, mode, editing) {
+  const groups = new Map(), placed = new Set();
+  const put = (key, name, file, more) => {
+    if (!groups.has(key)) groups.set(key, { key, name, files: [], ...more });
+    const g = groups.get(key);
+    if (!g.files.includes(file)) g.files.push(file);
+    placed.add(file);
+  };
+  const people = S.sharing?.people || [];
+  const wanted = new Set(files);
+  let rest = "Not used by a rule";
+  if (mode === "pack") {
+    rest = editing ? "Not in another pack" : "Not in a pack";
+    for (const f of files) for (const x of packsOf.get(f) || []) if (x.key !== editing?.key) put(x.key, packLabel(x), f);
+  } else if (mode === "friend") {
+    rest = "Not used by a friend";
+    for (const who of people) {
+      for (const f of [...who.rules.flatMap((r) => soundClips(r).map((c) => c.file)), ...who.soundboard.map((c) => c.file)]) if (wanted.has(f)) put(who.name, who.name, f);
+    }
+  } else {
+    // By the rules that play it: yours, or friends' for a sound you don't use
+    const add = (rules) => {
+      const used = rules.map((r) => [r, soundClips(r).map((c) => c.file).filter((f) => wanted.has(f))]).filter(([, fs]) => fs.length);
+      for (const g of groupRules(used.map(([r]) => r), "hero", "name")) for (const r of g.rules) for (const c of soundClips(r)) if (wanted.has(c.file)) put(g.key, g.name, c.file, { img: g.img, rank: g.rank });
+    };
+    add(S.config.rules);
+    for (const f of placed) wanted.delete(f);
+    add(people.flatMap((who) => who.rules));
+  }
+  const list = [...groups.values()].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.name.localeCompare(b.name));
+  for (const g of list) g.files.sort((a, b) => fileName(a).localeCompare(fileName(b)));
+  const left = files.filter((f) => !placed.has(f));
+  return left.length ? [...list, { key: "rest", name: rest, files: left }] : list;
+}
+
 function openPackEditor(p) {
   const theirs = new Map((p?.sounds || []).filter((s) => !s.mine).map((s) => [s.file, s.by]));
   const picked = new Set(p ? mySounds(p) : []);
@@ -973,21 +1011,75 @@ function openPackEditor(p) {
   const show = h("select", { "aria-label": "Which sounds to show" }, [["", "All sounds"], ["in", "In this pack"], ["none", "Not in any pack"], ["used", "Used by a rule"]].map(([v, t]) => h("option", { value: v }, t)));
   const count = h("span", { class: "hint" });
   const list = h("div", { class: "pack-picks" });
-  const updateCount = () => { count.textContent = `${plural(picked.size, "sound")} chosen${theirs.size ? `, plus ${theirs.size} from friends` : ""}`; };
-  const fill = () => {
-    const q = search.value.trim().toLowerCase();
-    const shown = files.filter((f) => (!q || fileName(f).toLowerCase().includes(q))
-      && (show.value === "in" ? picked.has(f) || theirs.has(f) : show.value === "none" ? !packsOf.has(f) : show.value === "used" ? used.has(f) : true));
-    list.replaceChildren(...(shown.length ? shown.map((f) => {
-      const locked = theirs.has(f);
-      return h("div", { class: "pack-pick" },
-        hasMedia(f) ? playButton(f) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
-        h("label", {}, h("input", { type: "checkbox", checked: locked || picked.has(f), disabled: locked,
-          onchange: (e) => { if (e.target.checked) picked.add(f); else picked.delete(f); updateCount(); } }),
+  const groupBy = h("select", { "aria-label": "Group sounds" }, PICK_GROUPS.map(([v, t]) => h("option", { value: v, selected: v === S.listPrefs.pickGroup }, t)));
+  const all = h("input", { type: "checkbox" });
+  const allCount = h("span", { class: "u" });
+  const unfolded = new Set(); // groups start folded, so whole groups are quick to find and tick
+
+  // Every tick box on show: one per sound (a sound can be in several groups), and one per set of sounds
+  let rows = [], sets = [], lastRow = null;
+  const choose = (which, on) => {
+    for (const f of which) if (!theirs.has(f)) { if (on) picked.add(f); else picked.delete(f); }
+    sync();
+  };
+  const sync = () => {
+    for (const r of rows) r.box.checked = theirs.has(r.file) || picked.has(r.file);
+    for (const { box, count, files } of sets) {
+      const n = files.filter((f) => theirs.has(f) || picked.has(f)).length;
+      box.checked = files.length > 0 && n === files.length;
+      box.indeterminate = n > 0 && n < files.length;
+      box.disabled = files.every((f) => theirs.has(f));
+      count.textContent = n ? `${n} of ${files.length}` : `${files.length}`;
+    }
+    count.textContent = `${plural(picked.size, "sound")} chosen${theirs.size ? `, plus ${theirs.size} from friends` : ""}`;
+  };
+  const pickRow = (f) => {
+    const locked = theirs.has(f);
+    const row = { file: f };
+    row.box = h("input", { type: "checkbox", disabled: locked, onclick: (e) => {
+      // Shift-click: everything between this one and the last one ticked
+      const visible = rows.filter((r) => r.box.offsetParent);
+      const from = visible.indexOf(lastRow), to = visible.indexOf(row);
+      const range = e.shiftKey && from >= 0 ? visible.slice(Math.min(from, to), Math.max(from, to) + 1).map((r) => r.file) : [f];
+      const on = e.target.checked;
+      lastRow = row;
+      choose(range, on);
+    } });
+    rows.push(row);
+    return h("div", { class: "pack-pick" },
+      hasMedia(f) ? playButton(f) : h("span", { class: "play missing", title: "This sound isn't on this PC" }, "!"),
+      h("label", {}, row.box,
         h("span", { class: "n", title: fileName(f) }, fileName(f)),
         h("span", { class: "u" }, locked ? `added by ${theirs.get(f).join(", ")}` : (packsOf.get(f) || []).filter((x) => x.key !== p?.key).map((x) => x.name).join(", "))));
-    }) : [h("p", { class: "hint" }, "No sounds match.")]));
   };
+  const pickGroup = (g, open) => {
+    const box = h("input", { type: "checkbox", "aria-label": `All of ${g.name}`, onclick: (e) => e.stopPropagation(), onchange: (e) => choose(g.files, e.target.checked) });
+    const n = h("span", { class: "count" });
+    sets.push({ box, count: n, files: g.files });
+    return h("details", { class: "pick-group", open, ontoggle: (e) => { if (e.target.open) unfolded.add(g.key); else if (!search.value) unfolded.delete(g.key); } },
+      h("summary", {}, box, g.img ? h("span", { class: "group-img", style: { backgroundImage: `url("${g.img}")` } }) : null,
+        h("span", { class: "group-name" }, g.name), n),
+      g.files.map(pickRow));
+  };
+  const fill = () => {
+    const q = search.value.trim().toLowerCase();
+    const matches = (f) => fileName(f).toLowerCase().includes(q);
+    const inView = files.filter((f) => (show.value === "in" ? picked.has(f) || theirs.has(f) : show.value === "none" ? !packsOf.has(f) : show.value === "used" ? used.has(f) : true));
+    const grouped = groupBy.value !== "none";
+    // Searching finds sounds by name, and whole groups by theirs ("invoker", "metal")
+    const groups = (grouped ? groupSounds(inView, groupBy.value, p) : [{ key: "all", name: "", files: inView }])
+      .map((g) => (!q || (grouped && g.name.toLowerCase().includes(q)) ? g : { ...g, files: g.files.filter(matches) }))
+      .filter((g) => g.files.length);
+    const shown = [...new Set(groups.flatMap((g) => g.files))];
+    rows = [];
+    lastRow = null;
+    sets = [{ box: all, count: allCount, files: shown }];
+    list.replaceChildren(...(!shown.length ? [h("p", { class: "hint" }, "No sounds match.")]
+      : grouped ? groups.map((g) => pickGroup(g, Boolean(q) || unfolded.has(g.key))) : shown.map(pickRow)));
+    sync();
+  };
+  all.addEventListener("change", () => choose(sets[0].files, all.checked));
+  groupBy.addEventListener("change", () => { S.listPrefs.pickGroup = groupBy.value; saveListPrefs(); unfolded.clear(); fill(); });
   search.addEventListener("input", fill);
   show.addEventListener("change", fill);
 
@@ -1021,7 +1113,8 @@ function openPackEditor(p) {
       h("div", { class: "sb-fields" },
         h("label", { class: "field" }, h("span", { class: "lbl" }, "Name"), name),
         h("div", { class: "field" }, h("span", { class: "lbl" }, "Emoji"), emoji, pickEmoji), emojiSlot,
-        h("div", { class: "pack-filter" }, search, show), list),
+        h("div", { class: "pack-filter" }, search, show, groupBy),
+        h("label", { class: "pick-all" }, all, h("span", { class: "n" }, "Select all shown"), allCount, h("span", { class: "u pick-tip" }, "Shift-click ticks a range")), list),
       h("div", { class: "modal-foot" },
         p?.mine ? h("button", { class: "btn btn-ghost btn-danger", onclick: deleteIt }, "Delete") : null,
         count, h("span", { style: { flex: 1 } }),
@@ -1029,7 +1122,6 @@ function openPackEditor(p) {
         h("button", { class: "btn btn-gold", onclick: saveIt }, icon("save"), "Save"))));
   document.body.append(backdrop);
   document.addEventListener("keydown", onKey);
-  updateCount();
   fill();
   if (!p) name.focus();
 }
@@ -1211,19 +1303,22 @@ function ruleGroups(id, rules, mode, sort, row, extra) {
 // Group and sort choices, remembered in this browser
 const LIST_PREFS_KEY = "soundbo.lists";
 function loadListPrefs() {
-  const prefs = { ruleGroup: "hero", ruleSort: "name", friendGroup: "hero", friendSort: "newest" };
-  const options = { ruleGroup: RULE_GROUPS, ruleSort: RULE_SORTS, friendGroup: RULE_GROUPS, friendSort: FRIEND_SORTS };
+  const prefs = { ruleGroup: "hero", ruleSort: "name", friendGroup: "hero", friendSort: "newest", pickGroup: "hero" };
+  const options = { ruleGroup: RULE_GROUPS, ruleSort: RULE_SORTS, friendGroup: RULE_GROUPS, friendSort: FRIEND_SORTS, pickGroup: PICK_GROUPS };
   try {
     const saved = JSON.parse(localStorage.getItem(LIST_PREFS_KEY)) || {};
     for (const key of Object.keys(prefs)) if (options[key].some(([v]) => v === saved[key])) prefs[key] = saved[key];
   } catch { /* storage unavailable */ }
   return prefs;
 }
+function saveListPrefs() {
+  try { localStorage.setItem(LIST_PREFS_KEY, JSON.stringify(S.listPrefs)); } catch { /* storage unavailable */ }
+}
 function listPick(key, options, label) {
   return h("label", { class: "list-pick" }, label,
     h("select", { "aria-label": label, onchange: (e) => {
       S.listPrefs[key] = e.target.value;
-      try { localStorage.setItem(LIST_PREFS_KEY, JSON.stringify(S.listPrefs)); } catch { /* storage unavailable */ }
+      saveListPrefs();
       render();
     } }, options.map(([v, text]) => h("option", { value: v, selected: S.listPrefs[key] === v }, text))));
 }
