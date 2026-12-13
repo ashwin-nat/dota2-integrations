@@ -58,7 +58,7 @@
         <option value="tuya">Tuya</option>
         <option value="log">Log only</option>
       </select>
-      <span id="status" class="status"></span>
+      <button id="status" class="status" disabled aria-live="polite"></button>
       <div id="recording-menu" class="rec-menu" hidden>
         <button class="btn" aria-haspopup="true" title="Recording"><span class="rec-dot" aria-hidden="true"></span>Recording ▾</button>
         <div class="rec-pop">
@@ -67,7 +67,7 @@
           <button id="open-recordings" class="btn" title="Show the recordings folder in your file manager">Open recordings folder</button>
         </div>
       </div>
-      <button id="save" class="btn btn-gold" disabled><span class="ico"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8"/></svg></span>Save</button>
+      <button id="undo" class="btn btn-power btn-undo" title="Undo the last change (Ctrl+Z or ⌘Z)" aria-label="Undo" disabled><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M3.5 10a9 9 0 1 1-.4 4.5"/></svg></button>
       <button id="power" class="btn btn-power" title="Turn off Soundbo" aria-label="Turn off Soundbo" hidden>⏻</button>
     </div>
   </header>

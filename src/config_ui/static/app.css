@@ -227,7 +227,10 @@ select:focus, input:focus-visible { border-color: var(--gold); box-shadow: 0 0 0
   font-family: "Barlow Condensed", sans-serif;
   text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--muted);
 }
-.status.dirty { color: var(--gold-hi); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.status { background: none; border: 0; padding: 0; min-width: 118px; text-align: left; }
+.status.err { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.changes-note { padding: 0 18px; }
+.toast-undo { display: flex; align-items: center; gap: 14px; }
 .changes { list-style: none; margin: 0; padding: 14px 18px; display: grid; gap: 10px; max-height: 60vh; overflow-y: auto; }
 .changes li { display: flex; gap: 12px; align-items: center; }
 .changes .thumb { flex: none; width: 52px; height: 38px; border-radius: 2px; background: #0b0e12 center/cover; display: grid; place-items: center; font-size: 20px; box-shadow: 0 0 0 1px #000; }
@@ -318,7 +321,7 @@ select:focus, input:focus-visible { border-color: var(--gold); box-shadow: 0 0 0
 .rule-group > summary:hover .group-name { color: var(--gold-hi); }
 .rule-group .count { color: var(--muted); font-weight: 500; }
 .group-img { width: 40px; height: 23px; border-radius: 2px; background: #0b0e12 center/cover; }
-.group-copy { margin-left: auto; }
+.group-copy { margin-left: auto; display: flex; gap: 6px; }
 .rule-row .when { color: var(--muted); white-space: nowrap; }
 
 .section-title {
@@ -731,7 +734,7 @@ select:focus, input:focus-visible { border-color: var(--gold); box-shadow: 0 0 0
 /* ---------- Power ---------- */
 
 .btn-power { padding: 0; width: 34px; font-size: 16px; color: var(--muted); }
-.btn-power:hover:not(:disabled) { color: var(--red-hi); border-color: var(--red); filter: none; }
+.btn-power:not(.btn-undo):hover:not(:disabled) { color: var(--red-hi); border-color: var(--red); filter: none; }
 .off-screen {
   margin: auto; max-width: 520px; padding: 40px 24px; text-align: center;
 }

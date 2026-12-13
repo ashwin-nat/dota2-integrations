@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -50,9 +51,13 @@ def setup_config_ui(
     async def index(_: web.Request) -> web.FileResponse:
         return web.FileResponse(STATIC_DIR / "index.html")
 
+    def config_version() -> str:
+        """Changes whenever rules.json does, so a save can tell that its editor tab was out of date."""
+        return f'"{hashlib.sha1(rules_path.read_bytes()).hexdigest()}"'
+
     @routes.get("/api/config")
     async def get_config(_: web.Request) -> web.Response:
-        return web.json_response(json.loads(rules_path.read_text(encoding="utf-8")))
+        return web.json_response(json.loads(rules_path.read_text(encoding="utf-8")), headers={"ETag": config_version()})
 
     @routes.put("/api/config")
     async def put_config(request: web.Request) -> web.Response:
@@ -60,6 +65,11 @@ def setup_config_ui(
             data = await request.json()
         except Exception:
             return web.json_response({"ok": False, "errors": [{"loc": [], "msg": "Invalid JSON"}]}, status=400)
+        # No awaits from here to the write, so nothing else can change rules.json in between
+        if (expected := request.headers.get("If-Match")) and expected != config_version():
+            # Another tab (or a clip rename) changed the rules since: the editor merges the two and saves again
+            current = json.loads(rules_path.read_text(encoding="utf-8"))
+            return web.json_response({"ok": False, "error": "The rules changed since", "config": current, "version": config_version()}, status=409)
         try:
             config = RulesConfig.model_validate(data)
         except ValidationError as e:
@@ -70,11 +80,14 @@ def setup_config_ui(
         except ValueError as e:
             # rules.json on disk is broken and about to be replaced: there is nothing to compare with
             logger.warning(f"Could not tell which rules changed: {e}")
-        rules_path.write_text(json.dumps(config.model_dump(mode="json"), indent=4))
+        saved = config.model_dump(mode="json")
+        sharing.write_atomic(rules_path, json.dumps(saved, indent=4))
+        version = config_version()
         restart_required = reload(config)
-        sharing.publish_safely()
         logger.info(f"Rules updated from editor: {len(config.rules)} rules")
-        return web.json_response({"ok": True, "restart_required": restart_required})
+        # Saves are frequent and the shared folder can be slow: never hold up the game's sounds for it
+        await asyncio.to_thread(sharing.publish_safely)
+        return web.json_response({"ok": True, "restart_required": restart_required, "config": saved, "version": version})
 
     @routes.get("/api/media")
     async def list_media(_: web.Request) -> web.Response:

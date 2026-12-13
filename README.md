@@ -40,7 +40,7 @@ uv run python -m src.main
 
 Listens on `http://127.0.0.1:6969`. Configure Dota 2 to POST to this address (see below).
 
-Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload), light colours or webhooks, and save. Changes apply immediately without a restart.
+Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload), light colours or webhooks. Changes save by themselves a moment after you stop editing and apply without a restart. The ↶ button (or Ctrl+Z / ⌘Z) undoes the last one.
 
 The ⏻ button at the top right turns the app off: it stops the server and frees the port, which is handy for the macOS app because it has no window to quit from.
 
@@ -49,6 +49,7 @@ The ⏻ button at the top right turns the app off: it stops the server and frees
 The **Friends & packs** tab shares sounds, soundboard clips and rules. Everyone keeps their own rules. For each friend or pack you can:
 
 - **Copy** a rule into yours. If you already have a sound for that trigger, you choose **Replace mine** (only the sound changes; your lights stay) or **Add as variant** (their sound joins yours as a variant, and one is picked at random).
+- **Copy all** on a group (a hero, say) copies its rules for triggers you don't have yet. **Replace all** also puts their sounds in place of yours on the ones you do.
 - Turn on **Play their sounds too**. Their sounds then fill in triggers you don't have a sound for. Your own sound always wins, so two sounds never play at once.
 
 Lights, webhooks (they can hold API keys), logs and light passwords always stay on your computer.

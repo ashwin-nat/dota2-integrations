@@ -67,7 +67,9 @@ const LIGHT_PRESETS = ["#ff0000", "#ff8800", "#ffd23f", "#33cc33", "#00c8ff", "#
 
 const S = {
   config: null,       // rules.json as last loaded / edited
-  saved: "",          // JSON of the config as last saved, for dirty tracking
+  saved: "",          // JSON of rules.json as last seen, to tell what isn't saved yet
+  version: null,      // its version (ETag), so a save never overwrites newer rules
+  mark: "",           // JSON of the config at the last undo step
   media: [],
   catalog: { heroes: [], items: [] },
   tab: "rules",
@@ -78,7 +80,7 @@ const S = {
   heroQuery: "",
   heroAttr: null,
   newRuleIds: new Set(),
-  clips: [],          // soundboard.json clips (saved immediately, not via the Save button)
+  clips: [],          // soundboard.json clips (saved immediately, not with the rules)
   maxClip: 5.2,
   clipQuery: "",
   ruleQuery: "",
@@ -150,8 +152,14 @@ async function api(path, opts = {}) {
 
 async function loadAll() {
   S.listPrefs = loadListPrefs();
+  const getConfig = async () => {
+    const res = await fetch("/api/config");
+    if (!res.ok) throw new Error(res.statusText);
+    S.version = res.headers.get("ETag");
+    return res.json();
+  };
   const [config, media, board, info, buffs] = await Promise.all([
-    api("/api/config"), api("/api/media"), api("/api/soundboard"), api("/api/info"),
+    getConfig(), api("/api/media"), api("/api/soundboard"), api("/api/info"),
     api("/ui/static/permanent_buffs.json").catch(() => []),
   ]);
   BUFFS = buffs;
@@ -162,7 +170,7 @@ async function loadAll() {
   S.media = media;
   S.clips = board.clips;
   S.maxClip = board.max_seconds;
-  S.saved = JSON.stringify(config);
+  S.saved = S.mark = JSON.stringify(config);
   renderTopbar();
   render();
   loadPacks().then(render);
@@ -314,29 +322,215 @@ function addReminder(preset) {
   select({ kind: "reminder", key: rule.id });
 }
 
-// ---- Dirty / save ----
+// ---- Auto save ----
+// Every edit ends in markDirty(), which saves once you pause. Saving never swaps out the objects being
+// edited, so you can keep going meanwhile. If rules.json changed elsewhere (another tab), the two are merged.
+
+const SAVE_DELAY = 1200;  // ms without a click or key before saving
+const RETRY_DELAY = 5000; // ms between tries while the app isn't answering
+const saver = { timer: null, running: null, errors: [], partial: 0, toasted: "" }; // partial: rules held back while the rest was saved
 
 function markDirty() {
+  scheduleSave();
   renderStatus();
 }
 
-function cleanedConfig() {
-  // Drop rules created in this session that ended up with no actions.
-  const rules = S.config.rules.filter((r) => r.actions.length || !S.newRuleIds.has(r.id));
-  return { ...S.config, rules };
+function scheduleSave(delay = SAVE_DELAY) {
+  clearTimeout(saver.timer);
+  saver.timer = isDirty() ? setTimeout(save, delay) : null;
+  if (!saver.timer) saver.errors = []; // the edit that couldn't be saved is gone
 }
 
-function isDirty() {
-  return JSON.stringify(cleanedConfig()) !== S.saved;
-}
+// A rule made in this session that has no actions (yet, or any more) isn't saved
+const isDraft = (r) => !r.actions.length && S.newRuleIds.has(r.id);
+const cleanedConfig = () => ({ ...S.config, rules: S.config.rules.filter((r) => !isDraft(r)) });
+const snapshot = () => JSON.stringify(cleanedConfig());
+const isDirty = () => !!S.config && snapshot() !== S.saved;
 
-function renderStatus(text, cls) {
+function renderStatus() {
+  if (!S.config) return;
   const status = $("#status");
   const dirty = isDirty();
-  $("#save").disabled = !dirty;
-  if (text) { status.textContent = text; status.className = `status ${cls || ""}`; return; }
-  status.textContent = dirty ? "Unsaved changes" : "All changes live";
-  status.className = `status ${dirty ? "dirty" : "ok"}`;
+  const failed = dirty && saver.errors.length > 0;
+  status.textContent = failed ? `${saver.partial ? `${plural(saver.partial, "rule")} not saved` : "Not saved"}: see why` : dirty ? "Saving…" : "All changes saved";
+  status.className = `status ${failed ? "err" : dirty ? "" : "ok"}`;
+  status.disabled = !failed;
+  renderUndo();
+}
+
+function save() {
+  clearTimeout(saver.timer);
+  saver.timer = null;
+  saver.running ||= pushChanges().finally(() => { saver.running = null; renderStatus(); });
+  return saver.running;
+}
+
+// Save until the editor and rules.json agree, including edits made while a save was on its way
+async function pushChanges() {
+  for (let n = 0; n < 10 && isDirty(); n++) if (!await pushOnce()) return;
+}
+
+// One save. Returns whether there may be more to save.
+async function pushOnce() {
+  recordUndo();
+  const local = snapshot();
+  const was = JSON.parse(S.saved);
+  let body = JSON.parse(local);
+  const held = new Map(); // rules the app refused -> why; the rest is saved without them
+  const finish = (errors, partial = 0) => {
+    saver.errors = errors;
+    saver.partial = partial;
+    return snapshot() !== local;
+  };
+  for (;;) {
+    if (JSON.stringify(body) === S.saved) return finish([...held.values()].flat(), held.size);
+    let res;
+    try {
+      res = await api("/api/config", { method: "PUT", headers: { "Content-Type": "application/json", ...(S.version ? { "If-Match": S.version } : {}) }, body: JSON.stringify(body) });
+    } catch (e) {
+      if (!S.config) return false;
+      if (e.body?.config) { takeNewer(e.body.config, e.body.version); return true; }
+      if (!e.body) {
+        clearTimeout(saver.timer);
+        saver.timer = setTimeout(save, RETRY_DELAY);
+        return finish([{ label: "Soundbo isn't answering", msg: "Your changes are saved as soon as it's running again. Keep this tab open." }]) && false;
+      }
+      const errors = e.body.errors || [{ loc: [], msg: e.message }];
+      const bad = errors.map((er) => (er.loc[0] === "rules" && body.rules[er.loc[1]]) || null);
+      if (bad.every((r) => r && !held.has(r.id))) {
+        // Only some rules are wrong, like a webhook still being filled in: keep their saved version for now
+        errors.forEach((er, i) => held.set(bad[i].id, [...(held.get(bad[i].id) || []), { label: describeTrigger(bad[i].monitor).title, msg: er.msg }]));
+        body = { ...body, rules: body.rules.flatMap((r) => (held.has(r.id) ? was.rules.filter((w) => w.id === r.id) : [r])) };
+        continue;
+      }
+      const all = errors.map((er, i) => ({ label: bad[i] ? describeTrigger(bad[i].monitor).title : er.loc.join(" › ") || "Rules", msg: er.msg }));
+      const text = all.map((er) => `${er.label}: ${er.msg}`).join("\n");
+      if (text !== saver.toasted) toast(h("div", {}, h("strong", {}, "Couldn't save. Fix this first:"), h("ul", {}, all.map((er) => h("li", {}, `${er.label}: ${er.msg}`)))), "err", 9000);
+      saver.toasted = text;
+      return finish(all);
+    }
+    if (!S.config) return false;
+    const saved = res.config || await api("/api/config"); // an older app still running doesn't send it back
+    const more = finish([...held.values()].flat(), held.size);
+    saver.toasted = "";
+    merge(body, saved);
+    S.saved = JSON.stringify(saved);
+    S.version = res.version;
+    if (res.restart_required && !same(was.lighting, saved.lighting)) toast("Saved. Restart the app for the lighting change to apply.", "ok");
+    return more;
+  }
+}
+
+// rules.json changed outside this tab: bring that in, keeping what you changed here
+function takeNewer(config, version) {
+  const changed = merge(JSON.parse(S.saved), config);
+  S.saved = JSON.stringify(config);
+  S.version = version;
+  if (!changed) return;
+  renderTopbar();
+  render();
+  toast("Updated with rules changed in another tab.", "ok");
+}
+
+async function checkForNewer() {
+  if (!S.config || !S.version || saver.running) return;
+  const res = await fetch("/api/config").catch(() => null);
+  const version = res?.headers.get("ETag");
+  if (!res?.ok || version === S.version) return;
+  const config = await res.json();
+  if (S.config && !saver.running) { takeNewer(config, version); markDirty(); }
+}
+
+// Equal apart from what the app fills in: defaults (missing on one side) and the time a rule changed
+function alike(a, b) {
+  if (a === undefined || b === undefined || a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => alike(v, b[i]));
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  return Object.keys(a).every((k) => k === "updated" || alike(a[k], b[k]));
+}
+
+// Make `mine` equal `next` without replacing its objects: the inspector's inputs point at them
+function adopt(mine, next) {
+  if (Array.isArray(mine) && Array.isArray(next)) {
+    mine.splice(0, Infinity, ...next.map((v, i) => adopt(mine[i], v)));
+    return mine;
+  }
+  if (!mine || !next || typeof mine !== "object" || typeof next !== "object" || Array.isArray(mine) || Array.isArray(next)) return structuredClone(next);
+  const values = Object.entries(next).map(([k, v]) => [k, adopt(mine[k], v)]);
+  for (const k of Object.keys(mine)) delete mine[k];
+  return Object.assign(mine, Object.fromEntries(values)); // in next's key order, so the two compare equal as JSON
+}
+
+// Apply what changed from `base` to `next` to the editor's copy, except where the editor has changed
+// the same thing since `base`. Returns whether anything you'd notice changed.
+function merge(base, next) {
+  recordUndo();
+  const c = S.config;
+  let changed = false;
+  const take = (mine, value) => { if (!alike(mine, value)) changed = true; return adopt(mine, value); };
+  const top = Object.fromEntries(Object.keys(next).map((k) => [k, k !== "rules" && alike(c[k], base[k]) ? take(c[k], next[k]) : c[k]]));
+  const mine = new Map(c.rules.map((r) => [r.id, r]));
+  const was = new Map(base.rules.map((r) => [r.id, r]));
+  const rules = [];
+  for (const n of next.rules) {
+    const m = mine.get(n.id), b = was.get(n.id);
+    mine.delete(n.id);
+    if (!m) { if (!b) { rules.push(structuredClone(n)); changed = true; } } // else you deleted it
+    else rules.push((b ? alike(m, b) : isDraft(m)) ? take(m, n) : m);
+  }
+  for (const m of mine.values()) {
+    if (was.has(m.id) && alike(m, was.get(m.id))) changed = true; // deleted there
+    else rules.push(m);
+  }
+  c.rules.splice(0, Infinity, ...rules);
+  const rest = { ...c };
+  for (const k of Object.keys(c)) delete c[k];
+  Object.assign(c, top, { ...rest, ...top });
+  S.mark = snapshot();
+  return changed;
+}
+
+// ---- Undo ----
+// One step per save, or per button press for the big ones (copying a friend's rules, deleting).
+
+const UNDO_STEPS = 30;
+const undoSteps = []; // { before, after }: the config as JSON
+
+// Close the current step: everything changed since the last one. Returns it, or null if nothing changed.
+function recordUndo() {
+  const now = snapshot();
+  if (now === S.mark) return null;
+  const step = { before: S.mark, after: now };
+  S.mark = now;
+  if (alike(JSON.parse(step.before), JSON.parse(step.after))) return null;
+  undoSteps.push(step);
+  if (undoSteps.length > UNDO_STEPS) undoSteps.shift();
+  return step;
+}
+
+function undo(step) {
+  recordUndo();
+  step ||= undoSteps.at(-1);
+  const at = undoSteps.indexOf(step);
+  if (at < 0) return;
+  undoSteps.splice(at, 1);
+  const before = JSON.parse(step.before), after = JSON.parse(step.after);
+  const changed = merge(after, before);
+  const what = describeChanges(before, after);
+  toast(changed ? `Undone: ${what[0].label}${what.length > 1 ? ` and ${what.length - 1} more` : ""}` : "Nothing to undo there: it has changed since.", changed ? "ok" : "");
+  markDirty();
+  renderTopbar();
+  render();
+}
+
+function renderUndo() {
+  $("#undo").disabled = !undoSteps.length && snapshot() === S.mark;
+}
+
+// A toast for something just done, with a way back
+function toastUndo(text, step) {
+  const button = h("button", { class: "btn btn-sm", onclick: (e) => { undo(step); e.target.closest(".toast").remove(); } }, "Undo");
+  toast(h("div", { class: "toast-undo" }, h("span", {}, text), step ? button : null), "ok", 8000);
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -348,10 +542,8 @@ function actionText(a) {
   return a.type;
 }
 
-// Human-readable list of differences between the saved config and the editor's copy.
-function describeChanges() {
-  const was = JSON.parse(S.saved);
-  const now = cleanedConfig();
+// Human-readable list of differences between two configs
+function describeChanges(was, now) {
   const out = [];
   const add = (label, detail, monitor) => out.push({ label, detail, trigger: monitor && describeTrigger(monitor) });
 
@@ -376,7 +568,7 @@ function describeChanges() {
       parts.push(`actions: ${o.join(", ") || "none"} → ${n.join(", ") || "none"}`);
     }
     for (const k of Object.keys({ ...old, ...r })) {
-      if (k === "id" || k === "monitor" || k === "actions" || same(old[k], r[k])) continue;
+      if (k === "id" || k === "monitor" || k === "actions" || k === "updated" || same(old[k], r[k])) continue;
       parts.push(`${k}: ${JSON.stringify(old[k] ?? null)} → ${JSON.stringify(r[k] ?? null)}`);
     }
     if (parts.length) add(`Edited rule: ${title(r)}`, parts.join("; "), r.monitor);
@@ -389,7 +581,7 @@ function describeChanges() {
   return out;
 }
 
-// Nothing is written until Save, so Cancel leaves no file behind
+// Nothing is written until you confirm, so Cancel leaves no file behind
 function openSaveRecording() {
   const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") close(); };
@@ -433,57 +625,28 @@ async function openRecordingsFolder() {
   if (!res.ok) toast((await res.text()).trim(), "err");
 }
 
-function showChanges() {
-  if (!S.config || !isDirty()) return;
+function showSaveErrors() {
+  if (!saver.errors.length) return;
   const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") close(); };
-  const items = describeChanges();
+  const list = (items) => h("ul", { class: "changes" }, items.map((c) => h("li", {}, h("div", {}, h("strong", {}, c.label), c.detail || c.msg ? h("div", { class: "hint" }, c.detail || c.msg) : null))));
   const backdrop = h("div", { class: "modal-backdrop", onmousedown: (e) => { if (e.target === backdrop) close(); } },
-    h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "Unsaved changes" },
-      h("div", { class: "modal-head" }, h("h2", {}, "Unsaved changes"), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
-      h("ul", { class: "changes" }, items.map((c) => h("li", {},
-        c.trigger ? h("span", { class: `thumb ${c.trigger.square ? "square" : ""}`, style: c.trigger.img ? { backgroundImage: `url("${c.trigger.img}")` } : null }, c.trigger.glyph || "") : null,
-        h("div", {}, h("strong", {}, c.label), c.detail ? h("div", { class: "hint" }, c.detail) : null)))),
+    h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "Not saved" },
+      h("div", { class: "modal-head" }, h("h2", {}, "Not saved"), h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Close", onclick: close }, "✕")),
+      list(saver.errors),
+      h("p", { class: "hint changes-note" }, "Waiting to be saved:"),
+      list(describeChanges(JSON.parse(S.saved), cleanedConfig())),
       h("div", { class: "modal-foot" },
         h("span", { style: { flex: 1 } }),
         h("button", { class: "btn btn-ghost", onclick: close }, "Close"),
-        h("button", { class: "btn btn-gold", onclick: () => { close(); save(); } }, icon("save"), "Save"))));
+        h("button", { class: "btn btn-gold", onclick: () => { close(); save(); } }, icon("save"), "Try again"))));
   document.body.append(backdrop);
   document.addEventListener("keydown", onKey);
 }
 
-function locToText(loc) {
-  if (loc[0] === "rules" && typeof loc[1] === "number") {
-    const rule = cleanedConfig().rules[loc[1]];
-    if (rule) return describeTrigger(rule.monitor).title;
-  }
-  return loc.join(" › ") || "Config";
-}
-
-async function save() {
-  const config = cleanedConfig();
-  $("#save").disabled = true;
-  renderStatus("Saving…");
-  try {
-    const res = await api("/api/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) });
-    // Re-read so we mirror exactly what the server wrote (defaults filled in).
-    S.config = await api("/api/config");
-    S.saved = JSON.stringify(S.config);
-    S.newRuleIds.clear();
-    renderStatus();
-    toast(res.restart_required ? "Saved. Restart the app for the lighting change to apply." : "Saved. Your rules are live, no restart needed.", "ok");
-    render();
-  } catch (e) {
-    const errors = e.body?.errors || [{ loc: [], msg: e.message }];
-    renderStatus("Couldn't save", "err");
-    $("#save").disabled = false;
-    toast(h("div", {}, h("strong", {}, "Fix these, then save again:"),
-      h("ul", {}, errors.map((er) => h("li", {}, `${locToText(er.loc)}: ${er.msg}`)))), "err", 9000);
-  }
-}
-
 async function powerOff() {
-  const unsaved = isDirty() ? "\n\nYou have unsaved changes. They will be lost." : "";
+  if (isDirty()) await save();
+  const unsaved = isDirty() ? "\n\nSome changes couldn't be saved. They will be lost." : "";
   if (!confirm(`Turn off Soundbo?\n\nGame sounds and lights stop until you open the app again.${unsaved}`)) return;
   try {
     await api("/api/shutdown", { method: "POST" });
@@ -665,16 +828,24 @@ $("#master-volume").addEventListener("input", (e) => {
 });
 $("#lighting-enabled").addEventListener("change", (e) => { S.config.lighting.enabled = e.target.checked; markDirty(); });
 $("#lighting-vendor").addEventListener("change", (e) => { S.config.lighting.vendor = e.target.value; markDirty(); });
-$("#save").addEventListener("click", save);
-$("#status").addEventListener("click", (e) => { if (e.currentTarget.classList.contains("dirty")) showChanges(); });
+$("#undo").addEventListener("click", () => undo());
+$("#status").addEventListener("click", showSaveErrors);
 $("#power").addEventListener("click", powerOff);
 $("#save-recording").addEventListener("click", openSaveRecording);
 $("#clear-recording").addEventListener("click", clearRecording);
 $("#open-recordings").addEventListener("click", openRecordingsFolder);
 document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); if (isDirty()) save(); }
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+  if (e.key === "s") { e.preventDefault(); if (isDirty()) save(); }
+  // While typing, undo belongs to the text box
+  const typing = e.target.closest?.("input:not([type=range], [type=checkbox], [type=color]), textarea, .modal-backdrop");
+  if (e.key === "z" && !e.shiftKey && !typing && S.config) { e.preventDefault(); undo(); }
 });
-window.addEventListener("beforeunload", (e) => { if (S.config && isDirty()) e.preventDefault(); });
+// Still busy: wait for a pause
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { if (saver.timer && !saver.errors.length) scheduleSave(); }, true);
+document.addEventListener("visibilitychange", () => { if (document.hidden && isDirty()) save(); });
+window.addEventListener("focus", checkForNewer);
+window.addEventListener("beforeunload", (e) => { if (isDirty()) { save(); e.preventDefault(); } });
 
 $("#tabs").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-tab]");
@@ -688,7 +859,7 @@ $("#tabs").addEventListener("click", (e) => {
 });
 
 // ---- Sound packs ----
-// Named lists of sounds that can be switched off, only for you. Saved at once, not through Save.
+// Named lists of sounds that can be switched off, only for you. Saved at once, separately from the rules.
 
 const packsOf = new Map(); // sound file -> the packs it is in
 
@@ -1406,7 +1577,7 @@ async function refreshClips() {
 const ruleUses = (file) => S.config.rules.filter((r) => soundClips(r).some((c) => c.file === file)).length;
 
 // The server already rewrote rules.json for a renamed (to) or deleted (to = null) clip.
-// Mirror that in the editor's copy and its saved snapshot so unsaved edits stay intact.
+// Mirror that in the editor's copy and its saved snapshot so unsaved edits and undo stay intact.
 function applyClipFileChange(from, to) {
   const fix = (cfg) => {
     for (const r of cfg.rules) {
@@ -1423,9 +1594,10 @@ function applyClipFileChange(from, to) {
     }
   };
   fix(S.config);
-  const saved = JSON.parse(S.saved);
-  fix(saved);
-  S.saved = JSON.stringify(saved);
+  const fixed = (json) => { const cfg = JSON.parse(json); fix(cfg); return JSON.stringify(cfg); };
+  S.saved = fixed(S.saved);
+  S.mark = fixed(S.mark);
+  for (const step of undoSteps) Object.assign(step, { before: fixed(step.before), after: fixed(step.after) });
   renderStatus();
 }
 
@@ -1936,23 +2108,26 @@ const haveRule = (rule) => S.config.rules.some((r) => sameMonitor(r.monitor, rul
 // One of your rules already plays a different sound on this trigger
 const clashingRules = (rule) => S.config.rules.filter((r) => sameMonitor(r.monitor, rule.monitor) && hasSound(r) && soundFiles(r) !== soundFiles(rule));
 
-function copyFriendRules(friend, rules, { replace = false, merge = false } = {}) {
+// replaceAll: make your triggers match theirs, swapping sounds where you have one and copying the rest
+function copyFriendRules(friend, rules, { replace = false, merge: asVariant = false, replaceAll = false } = {}) {
   // All or nothing: a rule whose sound isn't in your library could never play
   const missing = [...new Set(rules.flatMap((r) => soundClips(r).filter((c) => !hasMedia(c.file)).map((c) => fileName(c.file))))];
   if (missing.length) {
     toast(`Nothing copied: ${friend.name}'s sound${missing.length === 1 ? "" : "s"} ${missing.join(", ")} ${missing.length === 1 ? "isn't" : "aren't"} in the shared folder. Ask them to re-upload ${missing.length === 1 ? "it" : "them"}.`, "err");
     return;
   }
+  recordUndo(); // earlier edits are their own step
+  const swaps = new Set(replace ? rules : replaceAll ? rules.filter((r) => clashingRules(r).length) : []);
   for (const rule of rules) {
     const copy = structuredClone(rule);
-    if (replace) {
+    if (swaps.has(rule)) {
       // Swap only the sounds; your lights and webhooks on that trigger stay
       const mine = clashingRules(rule);
       for (const r of mine) r.actions = r.actions.filter((a) => a.type !== "play_sound");
       mine[0].actions.unshift(...copy.actions.filter((a) => a.type === "play_sound"));
       continue;
     }
-    if (merge) {
+    if (asVariant) {
       // Keep your sound and add theirs to it as variants (one action holds every sound of a trigger)
       const mine = clashingRules(rule)[0].actions.find((a) => a.type === "play_sound" && a.enabled !== false);
       for (const clip of soundClips(copy)) {
@@ -1972,10 +2147,17 @@ function copyFriendRules(friend, rules, { replace = false, merge = false } = {})
     for (const a of copy.actions) if (a.type === "light" && a.priority != null) a.priority = prio++;
     S.config.rules.push(copy);
   }
+  const step = recordUndo();
   markDirty();
   render();
+  if (replaceAll) {
+    const added = rules.length - swaps.size;
+    const did = [swaps.size ? `replaced ${plural(swaps.size, "sound")}` : "", added ? `copied ${plural(added, "new rule")}` : ""].filter(Boolean).join(" and ");
+    toastUndo(`${did[0].toUpperCase()}${did.slice(1)} from ${friend.name}.`, step);
+    return;
+  }
   const what = rules.length === 1 ? describeTrigger(rules[0].monitor).title : `${rules.length} rules`;
-  toast(`${replace ? "Replaced your sound for" : merge ? "Added variants to" : "Copied"} ${what} from ${friend.name}. Press Save to keep ${rules.length === 1 ? "it" : "them"}.`, "ok");
+  toastUndo(`${replace ? "Replaced your sound for" : asVariant ? "Added variants to" : "Copied"} ${what} from ${friend.name}.`, step);
 }
 
 function renderFriends() {
@@ -2183,7 +2365,9 @@ const rulesOpen = new Map();
 
 function renderFriend(f) {
   const isPack = f.kind === "pack";
-  const fresh = f.rules.filter((r) => !haveRule(r) && !clashingRules(r).length && !brokenRule(r));
+  // One of their rules with a sound per trigger: several would play over each other
+  const onePerTrigger = (rules) => rules.filter((r, i) => !hasSound(r) || !rules.slice(0, i).some((x) => hasSound(x) && sameMonitor(x.monitor, r.monitor)));
+  const fresh = onePerTrigger(f.rules.filter((r) => !haveRule(r) && !clashingRules(r).length && !brokenRule(r)));
   // "Different" = same trigger and same sound files in your rules; volume and odds don't count
   const shown = S.onlyDiff ? f.rules.filter((r) => !haveRule(r)) : f.rules;
   const row = (r) => {
@@ -2206,11 +2390,20 @@ function renderFriend(f) {
           h("button", { class: "btn btn-sm btn-ghost", disabled: broken, title: why || "Keep yours and add theirs as a variant; one is picked at random", onclick: () => copyFriendRules(f, [r], { merge: true }) }, icon("plus"), "Add as variant"))
         : h("button", { class: "btn btn-sm", disabled: broken, title: why, onclick: () => copyFriendRules(f, [r]) }, icon("copy"), "Copy"));
   };
-  // Copies what "Copy new" would, for one hero or type
+  // For one hero, type or pack: copy what "Copy new" would, or also swap your sounds for theirs
   const copyGroup = (g) => {
     const some = g.rules.filter((r) => fresh.includes(r));
-    return some.length ? h("button", { class: "btn btn-sm group-copy", title: `Copy ${plural(some.length, "rule")} you don't have yet from ${g.name}`,
+    const matched = f.rules.filter(haveRule); // a trigger where you already have one of theirs needs no swap
+    const swaps = onePerTrigger(f.rules.filter((r) => g.rules.includes(r) && hasSound(r) && !brokenRule(r) && clashingRules(r).length
+      && !matched.some((m) => sameMonitor(m.monitor, r.monitor))));
+    const all = g.rules.filter((r) => some.includes(r) || swaps.includes(r));
+    if (!all.length) return null;
+    const copy = some.length ? h("button", { class: "btn btn-sm", title: `Copy ${plural(some.length, "rule")} you don't have yet from ${g.name}`,
       onclick: (e) => { e.preventDefault(); copyFriendRules(f, some); } }, icon("copy"), some.length === 1 ? "Copy 1" : `Copy all ${some.length}`) : null;
+    const replace = swaps.length ? h("button", { class: "btn btn-sm btn-ghost",
+      title: `Use ${f.name}'s sounds on ${plural(swaps.length, "trigger")} you already have${some.length ? `, and copy the ${some.length} you don't` : ""}. Your lights stay.`,
+      onclick: (e) => { e.preventDefault(); copyFriendRules(f, all, { replaceAll: true }); } }, icon("swap"), all.length === 1 ? "Replace 1" : "Replace all") : null;
+    return h("span", { class: "group-copy" }, copy, replace);
   };
   const diff = h("label", { class: "toggle", title: "Hide rules where you already have the same sound on the same trigger (volume is ignored)" },
     h("input", { type: "checkbox", checked: S.onlyDiff, onchange: (e) => { S.onlyDiff = e.target.checked; render(); } }),
@@ -2688,15 +2881,18 @@ function renderEventBody(ev) {
   const existing = (type) => actions.map((x) => x.action).find((a) => a.type === type);
   const add = (action, mutate) => { if (mutate) mutate(); else (ev.rule || ensureRule(monitor)).actions.push(action); changed(); };
   const what = ev.rule ? "reminder" : rules.length > 1 ? `${rules.length} rules` : "rule";
-  // Only rules change here and nothing is final until Save, so no confirm box
+  // Only rules change here and it can be undone, so no confirm box
   const removeRules = () => {
+    recordUndo();
     for (const r of rules) {
       S.config.rules.splice(S.config.rules.indexOf(r), 1);
       S.newRuleIds.delete(r.id);
       otherSchedule.delete(r.id);
     }
     if (ev.rule) S.selection = null; // a reminder's panel has nothing left to show
+    const step = recordUndo();
     changed();
+    if (step) toastUndo(`Deleted ${describeTrigger(monitor).title}.`, step);
   };
 
   return h("div", { class: "event-body" },

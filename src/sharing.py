@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -151,7 +152,7 @@ def _save() -> None:
     SETTINGS_PATH.write_text(_settings.model_dump_json(indent=4), encoding="utf-8")
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     # Sync clients may upload a file mid-write; replace it in one step instead
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -193,13 +194,13 @@ def _rewrite_refs(renamed: dict[str, str]) -> None:
                 if action.get("type") == ActionType.PLAY_SOUND:
                     for c in action.get("clips", []):
                         c["file"] = renamed.get(c.get("file"), c.get("file"))
-        _write_atomic(RULES_PATH, json.dumps(raw, indent=4))
+        write_atomic(RULES_PATH, json.dumps(raw, indent=4))
     if SOUNDBOARD_PATH.exists():
         board = json.loads(SOUNDBOARD_PATH.read_text(encoding="utf-8"))
         for clip in board.get("clips", []):
             if clip.get("file") in renamed:
                 clip["file"] = renamed[clip["file"]]
-        _write_atomic(SOUNDBOARD_PATH, json.dumps(board, indent=4, ensure_ascii=False))
+        write_atomic(SOUNDBOARD_PATH, json.dumps(board, indent=4, ensure_ascii=False))
     sound_packs.files_renamed(renamed, keep_old=False)
     logger.info(f"Renamed {len(renamed)} sound(s) that clashed with a different file of the same name: {renamed}")
 
@@ -302,7 +303,7 @@ def publish() -> None:
         "packs": sound_packs.published(),
     }
     (folder / PEOPLE_DIR).mkdir(parents=True, exist_ok=True)
-    _write_atomic(_person_path(folder, _settings.name), json.dumps(data, indent=2, ensure_ascii=False))
+    write_atomic(_person_path(folder, _settings.name), json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def warm_cache() -> None:
@@ -320,10 +321,15 @@ def warm_cache() -> None:
             pass
 
 
+_publish_lock = threading.Lock()
+
+
 def publish_safely() -> None:
-    """publish(), but a sync folder hiccup only logs instead of failing the caller."""
+    """publish(), but a sync folder hiccup only logs instead of failing the caller.
+    Safe from several threads: one at a time, each reading the files as they are then."""
     try:
-        publish()
+        with _publish_lock:
+            publish()
     except (OSError, ValueError) as e:
         logger.warning(f"Could not publish to the shared folder: {e}")
 
