@@ -7,6 +7,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from src import sharing
 from src.config_ui import setup_config_ui
+from src.live import LiveMatch
 from src.sound import SoundManager
 from src.stats import StatsStore
 
@@ -22,7 +23,7 @@ def app(tmp_path, monkeypatch):
     app = web.Application()
     reloads: list = []
     app[RELOADS] = reloads
-    setup_config_ui(app, rules, lambda config: bool(reloads.append(config)), SoundManager.__new__(SoundManager), StatsStore())
+    setup_config_ui(app, rules, lambda config: bool(reloads.append(config)), SoundManager.__new__(SoundManager), StatsStore(), LiveMatch())
     return app
 
 

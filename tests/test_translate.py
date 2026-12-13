@@ -5,8 +5,8 @@ import zipfile
 import pytest
 
 from src import translate
-from src.rules.bus import Event, EventType
-from src.state.events import ChatChannel, ChatMessage
+from src.rules.bus import Event, EventBus, EventType
+from src.state.events import CHAT_TRANSLATED_KEY, ChatChannel, ChatMessage, ChatTranslated
 
 
 def _event(text):
@@ -26,8 +26,8 @@ class FakeModel:
         return f"EN({text})"
 
 
-def _translator(detector, models=None):
-    t = translate.ChatTranslator()
+def _translator(detector, models=None, bus=None):
+    t = translate.ChatTranslator(bus or EventBus())
     t._detector = detector
     t._models = models or {}
     return t
@@ -51,6 +51,13 @@ def test_foreign_message_is_translated_and_logged(caplog):
     with caplog.at_level(logging.INFO):
         _handle(t, "привет")
     assert "player 3 (ru->en): EN(привет)" in caplog.text
+
+
+def test_a_translation_is_published():
+    bus, got = EventBus(), []
+    bus.subscribe(CHAT_TRANSLATED_KEY, got.append)
+    _handle(_translator(FakeDetector("ru"), {"ru": FakeModel()}, bus), "привет")
+    assert [e.payload for e in got] == [ChatTranslated(_event("привет").payload, "ru", "EN(привет)")]
 
 
 @pytest.mark.parametrize("detector", [FakeDetector("en"), FakeDetector("ru", 0.2), None])
@@ -113,13 +120,18 @@ def test_failed_download_is_not_retried_straight_away(monkeypatch, tmp_path):
 
 def test_full_queue_drops_instead_of_blocking(caplog):
     async def scenario():
-        t = translate.ChatTranslator()
+        t = translate.ChatTranslator(EventBus())
         for _ in range(translate.ChatTranslator.QUEUE_SIZE + 1):
             t.on_chat(_event("привет"))
 
     with caplog.at_level(logging.WARNING):
         asyncio.run(scenario())
     assert "dropping" in caplog.text
+
+
+def test_spanish_skips_the_package_we_cannot_run():
+    link = asyncio.run(translate.package_link(None, "es"))  # no session: the index isn't asked
+    assert link.endswith("es_en-1_0.argosmodel")
 
 
 def test_extract_package_keeps_only_model_and_tokenizer(tmp_path):
@@ -148,18 +160,17 @@ def test_extract_package_rejects_non_translation_zip(tmp_path):
 
 
 def test_chat_is_logged_even_without_a_worker(caplog):
-    t = translate.ChatTranslator()
+    t = translate.ChatTranslator(EventBus())
     with caplog.at_level(logging.INFO):
         t.on_chat(_event("hello"))
     assert "Chat [team] player 3: hello" in caplog.text
 
 
 def test_chat_logging_survives_bus_reset(caplog):
-    from src.rules.bus import EventBus
     from src.state.events import EventProcessor, event_key
 
     bus = EventBus()
-    bus.subscribe(event_key("chat_message"), translate.ChatTranslator().on_chat, persistent=True)
+    bus.subscribe(event_key("chat_message"), translate.ChatTranslator(EventBus()).on_chat, persistent=True)
     bus.reset()
     with caplog.at_level(logging.INFO):
         EventProcessor(bus).process([{"game_time": 1, "event_type": "chat_message", "player_id": 3,

@@ -20,7 +20,7 @@ import sqlite3
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, Coroutine, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from src.opendota import Player
 from src.rules.actions.sound import ClipPlayed
 from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.uses_monitor import ABILITY, ITEM, Use
-from src.state.events import ChatMessage, GameEnded
+from src.state.events import ChatMessage, ChatTranslated, GameEnded
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +53,13 @@ class ChatLine:
     player_id: int
     channel: int  # ChatChannel (11 all, 12 team) or another number the game sent
     message: str
+    language: str | None = None  # what it was translated from ("ru"); None if it wasn't
+    translation: str | None = None
 
     @classmethod
-    def of(cls, msg: ChatMessage, clock_offset: int | None) -> ChatLine:
+    def of(cls, msg: ChatMessage, clock_offset: int | None, done: ChatTranslated | None = None) -> ChatLine:
         clock = None if clock_offset is None else msg.game_time - clock_offset
-        return cls(clock, msg.player_id, int(msg.channel), msg.message)
+        return cls(clock, msg.player_id, int(msg.channel), msg.message, done and done.language, done and done.text)
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,13 @@ class ChatAdded(EventPayload):
     line: ChatLine
 
 
+@dataclass(frozen=True)
+class TranslationAdded(EventPayload):
+    """The translation of a message in a match that was already published."""
+    matchid: str
+    line: ChatLine
+
+
 @dataclass
 class _Match:
     """The match being counted."""
@@ -84,6 +93,7 @@ class _Match:
     hero: str | None = None
     uses: Counter[tuple[str, str]] = field(default_factory=Counter)
     chat: list[ChatMessage] = field(default_factory=list)
+    translations: dict[ChatMessage, ChatTranslated] = field(default_factory=dict)
     # Chat's `game_time` counts from match load; this minus the clock is constant from pre-game on
     clock_offset: int | None = None
 
@@ -122,10 +132,20 @@ class UseStats:
         if not isinstance(msg := event.payload, ChatMessage) or event.match_id in (None, DEMO_MATCH_ID):
             return
         if (done := self._finished) is not None and done.matchid == event.match_id:
+            done.chat.append(msg)  # so its translation is recognised
             self._bus.emit(CHAT_ADDED_KEY, ChatAdded(done.matchid, ChatLine.of(msg, done.clock_offset)))
             return
         match = self._match_for(event)
         match.chat.append(msg)
+
+    def on_chat_translated(self, event: Event) -> None:
+        """Keep a translation with its message, or publish it if the match was already published."""
+        if not isinstance(done := event.payload, ChatTranslated):
+            return
+        if self._match is not None and done.message in self._match.chat:
+            self._match.translations[done.message] = done
+        elif (match := self._finished) is not None and done.message in match.chat:
+            self._bus.emit(CHAT_ADDED_KEY, TranslationAdded(match.matchid, ChatLine.of(done.message, match.clock_offset, done)))
 
     def on_game_ended(self, event: Event) -> None:
         """The match reached post-game: log it and publish it, if it is the one being counted."""
@@ -135,7 +155,7 @@ class UseStats:
         self._match, self._finished = None, match
         finished = MatchFinished(
             match.matchid, match.hero, dict(match.uses), event.payload.timestamp or int(time.time()),
-            tuple(ChatLine.of(msg, match.clock_offset) for msg in match.chat),
+            tuple(ChatLine.of(msg, match.clock_offset, match.translations.get(msg)) for msg in match.chat),
         )
         logger.info(_summary(finished))
         self._bus.emit(MATCH_FINISHED_KEY, finished)
@@ -168,10 +188,10 @@ class StatsWriter:
 
     def __init__(self, store: StatsStore) -> None:
         self._store = store
-        self._queue: asyncio.Queue[MatchFinished | ChatAdded] = asyncio.Queue()
+        self._queue: asyncio.Queue[MatchFinished | ChatAdded | TranslationAdded] = asyncio.Queue()
 
     def on_event(self, event: Event) -> None:
-        if isinstance(event.payload, MatchFinished | ChatAdded):
+        if isinstance(event.payload, MatchFinished | ChatAdded | TranslationAdded):
             self._queue.put_nowait(event.payload)
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
@@ -183,6 +203,8 @@ class StatsWriter:
             item = await self._queue.get()
             if isinstance(item, MatchFinished):
                 await self._store.save(item)
+            elif isinstance(item, TranslationAdded):
+                await self._store.add_translation(item.matchid, item.line)
             else:
                 await self._store.add_chat(item.matchid, [item.line])
 
@@ -205,7 +227,9 @@ CREATE TABLE IF NOT EXISTS chat (  -- in the order it was said (rowid)
     clock_time INTEGER,          -- in-game clock seconds, negative before the horn
     player_id  INTEGER NOT NULL, -- 0-4 Radiant, 5-9 Dire
     channel    INTEGER NOT NULL, -- 11 all, 12 team
-    message    TEXT NOT NULL
+    message    TEXT NOT NULL,
+    language    TEXT,            -- what it was translated from, e.g. 'ru'; NULL if it wasn't
+    translation TEXT             -- in English
 );
 CREATE TABLE IF NOT EXISTS players (  -- from OpenDota, once it has the match
     matchid   TEXT NOT NULL REFERENCES matches(matchid),
@@ -254,9 +278,21 @@ class StatsStore:
     @staticmethod
     async def _insert_chat(db: aiosqlite.Connection, matchid: str, lines: Iterable[ChatLine]) -> None:
         await db.executemany(
-            "INSERT INTO chat (matchid, clock_time, player_id, channel, message) VALUES (?, ?, ?, ?, ?)",
-            [(matchid, c.clock_time, c.player_id, c.channel, c.message) for c in lines],
+            "INSERT INTO chat (matchid, clock_time, player_id, channel, message, language, translation) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(matchid, c.clock_time, c.player_id, c.channel, c.message, c.language, c.translation) for c in lines],
         )
+
+    async def add_translation(self, matchid: str, line: ChatLine) -> None:
+        """Put a translation beside its saved message. Logs, not raises, a failure."""
+        try:
+            async with self._connect() as db:
+                await db.execute(
+                    "UPDATE chat SET language = ?, translation = ? WHERE matchid = ? AND clock_time IS ? AND player_id = ? AND message = ?",
+                    (line.language, line.translation, matchid, line.clock_time, line.player_id, line.message),
+                )
+                await db.commit()
+        except sqlite3.Error as e:
+            logger.warning(f"Could not save a chat translation for match {matchid}: {e}")
 
     async def players(self, matchid: str) -> dict[int, Player]:
         """Who played which hero in the match, by player id; empty until `save_players`."""
@@ -291,16 +327,21 @@ class StatsStore:
                 async for r in rows:
                     if (m := by_id.get(r["matchid"])) is not None and r["kind"] in m:
                         m[r["kind"]][r["name"]] = r["count"]
-            async with db.execute("SELECT matchid, clock_time, player_id, channel, message FROM chat ORDER BY rowid") as rows:
+            async with db.execute("SELECT * FROM chat ORDER BY rowid") as rows:
                 async for r in rows:
                     if (m := by_id.get(r["matchid"])) is not None:
-                        m["chat"].append({k: r[k] for k in ("clock_time", "player_id", "channel", "message")})
+                        m["chat"].append({k: r[k] for k in ("clock_time", "player_id", "channel", "message", "language", "translation")})
         return matches
 
     @asynccontextmanager
     async def _connect(self) -> AsyncGenerator[aiosqlite.Connection]:
         async with aiosqlite.connect(self._path, timeout=5) as db:
             await db.executescript(_SCHEMA)
+            async with db.execute("PRAGMA table_info(chat)") as rows:
+                columns = {row[1] async for row in rows}
+            for column in {"language", "translation"} - columns:  # a stats.db from before translations were saved
+                with suppress(sqlite3.OperationalError):  # another connection just added it
+                    await db.execute(f"ALTER TABLE chat ADD COLUMN {column} TEXT")
             yield db
 
 

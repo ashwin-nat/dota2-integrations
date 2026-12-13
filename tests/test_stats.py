@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -11,10 +12,10 @@ from src.rules.uses_monitor import ABILITY, ITEM, USES_KEY
 from src.state.abilities import parse_abilities
 from src.rules.actions.sound import ClipPlayed
 from src.opendota import Player, parse_players, player_id
-from src.state.events import ChatChannel, ChatMessage, GameEnded
+from src.state.events import ChatChannel, ChatMessage, ChatTranslated, GameEnded
 from src.state.items import parse_items
 from src.stats import (
-    CHAT_ADDED_KEY, CLIP, MATCH_FINISHED_KEY, ChatLine, MatchFinished, StatsStore, StatsWriter, UseStats,
+    CHAT_ADDED_KEY, CLIP, MATCH_FINISHED_KEY, ChatLine, MatchFinished, StatsStore, TranslationAdded, StatsWriter, UseStats,
 )
 
 def _frame(clock, abilities=(), items=(), matchid="42"):
@@ -291,9 +292,9 @@ async def test_store_keeps_chat_in_order_and_appends_post_game_chat(tmp_path):
     await store.add_chat("42", [ChatLine(2000, 3, 11, "gg")])
     (match,) = await store.matches()
     assert match["chat"] == [
-        {"clock_time": -30, "player_id": 1, "channel": 11, "message": "glhf"},
-        {"clock_time": 75, "player_id": 7, "channel": 12, "message": "mid"},
-        {"clock_time": 2000, "player_id": 3, "channel": 11, "message": "gg"},
+        {"clock_time": -30, "player_id": 1, "channel": 11, "message": "glhf", "language": None, "translation": None},
+        {"clock_time": 75, "player_id": 7, "channel": 12, "message": "mid", "language": None, "translation": None},
+        {"clock_time": 2000, "player_id": 3, "channel": 11, "message": "gg", "language": None, "translation": None},
     ]
     await store.save(MatchFinished("42", "h", {}, NOV_4_2026, (ChatLine(1, 1, 11, "again"),)))  # replayed: replaces
     (match,) = await store.matches()
@@ -317,3 +318,35 @@ def test_opendota_player_slots_become_chat_player_ids():
     assert parse_players(data) == {0: Player(50, "a"), 6: Player(48, None)}
     assert parse_players({"error": "Not Found"}) is None
     assert parse_players({"players": [{"player_slot": 0, "hero_id": 0}]}) is None  # heroes not known yet
+
+
+def _translated(event, text):
+    return Event("chat:translated", EventType.STARTED, 1, 1, payload=ChatTranslated(event.payload, "ru", text))
+
+
+def test_translations_are_saved_with_their_message():
+    stats = _stats()
+    during, after = _say("иди на мид", OFFSET + 10, clock=10), _say("хорошая игра", OFFSET + 2000, clock=1990)
+    stats.on_chat(during)
+    stats.on_chat_translated(_translated(during, "go mid"))
+    stats.on_game_ended(Event("e", EventType.STARTED, 1, 1, payload=GameEnded("42", 1)))
+    (match,) = stats.published
+    assert match.chat == (ChatLine(10, 3, 11, "иди на мид", "ru", "go mid"),)
+    added = []
+    stats.bus.subscribe(CHAT_ADDED_KEY, lambda e: added.append(e.payload))
+    stats.on_chat(after)  # said after the match was published, so its translation follows it there
+    stats.on_chat_translated(_translated(after, "good game"))
+    assert added[1] == TranslationAdded("42", ChatLine(2000, 3, 11, "хорошая игра", "ru", "good game"))
+
+
+@pytest.mark.asyncio
+async def test_store_adds_translations_to_a_database_from_before_them(tmp_path):
+    path = tmp_path / "stats.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE chat (matchid TEXT NOT NULL, clock_time INTEGER, player_id INTEGER NOT NULL, channel INTEGER NOT NULL, message TEXT NOT NULL)")
+        db.execute("INSERT INTO chat VALUES ('42', NULL, 3, 11, 'привет')")
+    store = StatsStore(path)
+    await store.save(MatchFinished("43", None, {}, 1))
+    await store.add_translation("42", ChatLine(None, 3, 11, "привет", "ru", "hello"))
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT message, language, translation FROM chat").fetchall() == [("привет", "ru", "hello")]

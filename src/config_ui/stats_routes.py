@@ -3,13 +3,18 @@ from __future__ import annotations
 from aiohttp import web
 
 from src import opendota
+from src.live import LiveMatch
 from src.stats import StatsStore
 
 
-def setup_stats(app: web.Application, store: StatsStore) -> None:
+def setup_stats(app: web.Application, store: StatsStore, live: LiveMatch) -> None:
     """Mount /api/stats: every finished match with its spell, item and clip counts and its chat,
-    and /api/stats/{matchid}/players: which hero each player id played."""
+    /api/stats/{matchid}/players: which hero each player id played, and /api/live: the match going on now."""
     routes = web.RouteTableDef()
+
+    @routes.get("/api/live")
+    async def get_live(_: web.Request) -> web.Response:
+        return web.json_response(live.view())
 
     @routes.get("/api/stats")
     async def get_stats(_: web.Request) -> web.Response:

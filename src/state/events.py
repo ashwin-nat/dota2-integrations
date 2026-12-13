@@ -30,6 +30,17 @@ class ChatMessage(EventPayload):
     message: str
 
 
+@dataclass(frozen=True)
+class ChatTranslated(EventPayload):
+    """A chat message put into English, published by ChatTranslator some time after the message itself."""
+    message: ChatMessage
+    language: str  # what it was in, ISO 639-1 ("ru")
+    text: str
+
+
+CHAT_TRANSLATED_KEY = "chat:translated"
+
+
 def parse_chat_message(data: dict) -> ChatMessage:
     channel = data["channel_type"]
     try:

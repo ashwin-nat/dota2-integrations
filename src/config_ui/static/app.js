@@ -158,9 +158,10 @@ async function loadAll() {
     S.version = res.headers.get("ETag");
     return res.json();
   };
-  const [config, media, board, info, buffs] = await Promise.all([
+  const [config, media, board, info, buffs, now] = await Promise.all([
     getConfig(), api("/api/media"), api("/api/soundboard"), api("/api/info"),
     api("/ui/static/permanent_buffs.json").catch(() => []),
+    api("/api/live").catch(() => null),
   ]);
   BUFFS = buffs;
   S.dataDir = info.data_dir;
@@ -172,7 +173,9 @@ async function loadAll() {
   S.maxClip = board.max_seconds;
   S.saved = S.mark = JSON.stringify(config);
   renderTopbar();
+  if (S.tab === "rules" && isNewMatch(now)) { live.data = now; S.tab = "live"; }
   render();
+  if (S.tab === "live") pollLive();
   loadPacks().then(render);
   loadSharing().then(render);
   // The catalog may need a first-time download, so don't block on it.
@@ -845,6 +848,7 @@ document.addEventListener("keydown", (e) => {
 for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { if (saver.timer && !saver.errors.length) scheduleSave(); }, true);
 document.addEventListener("visibilitychange", () => { if (document.hidden && isDirty()) save(); });
 window.addEventListener("focus", checkForNewer);
+window.addEventListener("focus", showNewMatch);
 window.addEventListener("beforeunload", (e) => { if (isDirty()) { save(); e.preventDefault(); } });
 
 $("#tabs").addEventListener("click", (e) => {
@@ -856,6 +860,7 @@ $("#tabs").addEventListener("click", (e) => {
   if (["friends", "soundboard", "rules"].includes(S.tab)) Promise.all([loadSharing(), refreshClips(), loadPacks()]).then(render);
   if (S.tab === "packs") { S.packOpen = null; render(); Promise.all([loadPacks(), refreshClips()]).then(render); }
   if (S.tab === "stats") loadStats();
+  if (S.tab === "live") pollLive();
 });
 
 // ---- Sound packs ----
@@ -1080,10 +1085,10 @@ function render() {
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === S.tab);
   const board = $("#board");
   const scroll = board.scrollTop;
-  // The soundboard, Friends, Sound packs and Stats tabs don't use the inspector, so they get its width too
-  $(".layout").classList.toggle("no-inspector", ["soundboard", "friends", "packs", "stats"].includes(S.tab));
+  // The soundboard, Friends, Sound packs, Stats and Live tabs don't use the inspector, so they get its width too
+  $(".layout").classList.toggle("no-inspector", ["soundboard", "friends", "packs", "stats", "live"].includes(S.tab));
   board.dataset.tab = S.tab; // lets a tab tune its own text size
-  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, packs: renderPacks, friends: renderFriends, stats: renderStats }[S.tab])()].flat().filter(Boolean));
+  board.replaceChildren(...[({ rules: renderRules, items: renderItems, heroes: renderHeroes, events: renderEvents, buffs: renderBuffs, sounds: renderSounds, soundboard: renderSoundboard, packs: renderPacks, friends: renderFriends, stats: renderStats, live: renderLive }[S.tab])()].flat().filter(Boolean));
   board.scrollTop = scroll;
   renderInspector();
 }
@@ -2696,7 +2701,7 @@ function statChat(match) {
           hero ? h("img", { class: "stat-ico", src: heroImg(hero.key), alt: "", loading: "lazy" }) : h("span", { class: "stat-ico glyph" }, "●"),
           h("span", { class: "t" }, name || hero?.name || `Player ${c.player_id}`)),
         h("span", { class: "stat-chat-channel" }, CHAT_CHANNELS[c.channel] || `Channel ${c.channel}`),
-        h("span", { class: "stat-chat-msg" }, c.message));
+        chatText(c));
     })));
 }
 
@@ -2728,6 +2733,320 @@ function renderStats() {
     h("div", { class: "section-title" }, "Matches", h("span", { class: "count" }, S.stats.length)),
     h("div", { class: "stat-matches" }, S.stats.map(statMatchRow)),
   ];
+}
+
+// ---- Live tab ----
+// The match going on now, asked for every second while the tab is open. Each part is rebuilt only when
+// its own data changes, so hovering, selecting text and scrolling the chat aren't disturbed.
+
+const LIVE_EVERY = 1000; // ms
+const live = { data: null, error: null, timer: null, parts: new Map(), shown: null }; // shown: the last match id this tab was opened for
+
+// Dota's player colours by player id: how players know each other before names and heroes
+const PLAYER_COLOURS = [["Blue", "#3375ff"], ["Teal", "#66ffbf"], ["Purple", "#bf00bf"], ["Yellow", "#f3f00b"], ["Orange", "#ff6b00"],
+  ["Pink", "#fe86c2"], ["Olive", "#a1b447"], ["Light blue", "#65d9f7"], ["Dark green", "#008321"], ["Brown", "#a46900"]];
+const LANGUAGES = { ru: "Russian", es: "Spanish", tl: "Tagalog", zh: "Chinese" };
+const languageName = (code) => LANGUAGES[code] || code;
+
+// The editor opens on this tab during a match, and switches to it when you come back to the page after one
+// started. Once per match, so it never pulls you away again. Demo mode (match 0) doesn't count: there you're
+// trying out rules.
+function isNewMatch(d) {
+  const map = d?.match?.map;
+  if (!map || !d.in_match || d.age > 30 || map.matchid === "0" || map.game_state?.endsWith("POST_GAME")) return false;
+  const isNew = live.shown !== map.matchid;
+  live.shown = map.matchid;
+  return isNew;
+}
+
+async function showNewMatch() {
+  if (!S.config || S.tab === "live") return;
+  const tab = S.tab;
+  const d = await api("/api/live").catch(() => null);
+  const busy = S.tab !== tab || S.selection || isDirty() || $(".modal-backdrop");
+  if (busy || !isNewMatch(d)) return;
+  live.data = d;
+  S.tab = "live";
+  render();
+  pollLive();
+}
+
+async function pollLive() {
+  clearTimeout(live.timer);
+  if (S.tab !== "live") return;
+  if (!document.hidden) {
+    try {
+      live.data = await api("/api/live");
+      live.error = null;
+    } catch (e) {
+      // 404: the app was started before this tab existed
+      live.error = e.body ? "Restart Soundbo to see live matches here." : "Soundbo isn't answering. Is it still running?";
+    }
+    if (S.tab !== "live") return;
+    isNewMatch(live.data); // seen, so leaving this tab is final
+    const page = $("#board .live");
+    if (page) updateLive(page);
+  }
+  clearTimeout(live.timer);
+  live.timer = setTimeout(pollLive, LIVE_EVERY);
+}
+
+function renderLive() {
+  if (!live.timer) live.timer = setTimeout(pollLive, 0);
+  live.parts.clear();
+  const page = h("div", { class: "live" });
+  updateLive(page);
+  return [page];
+}
+
+// Put the parts in order, replacing only those whose data changed
+function updateLive(page) {
+  const parts = liveParts();
+  const names = new Set(parts.map((p) => p.name));
+  for (const [name, part] of live.parts) if (!names.has(name)) { part.el.remove(); live.parts.delete(name); }
+  const filled = new Map(); // column -> the last part placed in it
+  for (const { name, data, build, into, after } of parts) {
+    const key = JSON.stringify(data);
+    const old = live.parts.get(name);
+    if (old?.key === key) { filled.set(into, old.el); continue; }
+    const el = build();
+    if (old) old.el.replaceWith(el);
+    else {
+      let column = into ? $(`:scope > .${into}`, page) : page;
+      if (!column) { column = h("div", { class: into }); page.append(column); }
+      // A part can turn up later than the ones below it (the chart needs a minute)
+      if (filled.has(into)) filled.get(into).after(el); else column.prepend(el);
+    }
+    filled.set(into, el);
+    live.parts.set(name, { key, el });
+    after?.(el, old?.el);
+  }
+  for (const column of page.querySelectorAll(":scope > .live-main:empty, :scope > .live-side:empty")) column.remove();
+}
+
+function liveParts() {
+  const d = live.data, m = d?.match;
+  const status = liveStatus(d);
+  const parts = [{ name: "head", data: status, build: () => h("div", { class: "board-head" }, h("h1", {}, "Live"),
+    h("span", { class: `live-status ${status.tone}` }, status.text)) }];
+  if (live.error && !m) return parts;
+  if (!m) return [...parts, { name: "empty", data: 0, build: () => h("p", { class: "hint" }, d
+    ? "No match yet. Start one, or a demo, and your hero, gold and XP, chat and translations show up here by themselves."
+    : "Loading…") }];
+
+  const names = S.catalog.heroes.length; // rebuild once the hero and item names arrive
+  const { map, player, hero } = m;
+  const gameClock = map.clock_time - map.game_time; // add to a game time to get the clock
+  parts.push({ name: "score", data: [map.matchid, map.game_state, map.clock_time, map.daytime, map.nightstalker_night, map.radiant_score, map.dire_score, map.win_team, player.team_name], build: () => liveScore(map, player) });
+  const main = (part) => parts.push({ ...part, into: "live-main" });
+  if (hero.name && hero.level) main({ name: "hero", data: [hero, names, player.gold >= hero.buyback_cost, hero.buyback_cooldown > map.game_time && map.game_time], build: () => liveHero(hero, player, map, gameClock) });
+  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip], build: () => liveTiles(player, map, m) });
+  if (m.sounds?.length) main({ name: "sounds", data: [m.sounds, names, m.sounds.map((s) => liveRule(s[2])?.monitor)], build: () => liveSounds(m.sounds) });
+  if (m.history.length > 1) main({ name: "chart", data: m.history, build: () => liveChart(m.history) });
+  if (m.items.length) main({ name: "items", data: [m.items, names], build: () => liveItems(m.items) });
+  if (GOLD_SOURCES.some(([key]) => player[key])) main({ name: "gold", data: GOLD_SOURCES.map(([key]) => player[key]), build: () => liveGold(player) });
+  if (Object.keys(player.kill_list || {}).length) main({ name: "kills", data: player.kill_list, build: () => liveKills(player.kill_list) });
+  for (let k of STAT_KINDS) {
+    const counts = statTotals([m], k.kind);
+    if (k.kind === "clip") k = { ...k, title: "Sounds by plays" };
+    if (counts.length) main({ name: k.kind, data: [counts, S.statsOpen.has(k.kind), names], build: () => statBars(k, counts, true) });
+  }
+  parts.push({ name: "chat", into: "live-side", data: [m.chat, m.me, d.downloading, hero.name, names], build: () => liveChat(m, d.downloading),
+    after: (el, old) => {
+      // Follow new messages, unless you scrolled up to read
+      const list = $(".live-chat-rows", el), was = old && $(".live-chat-rows", old);
+      if (!list) return;
+      const follow = !was || was.scrollHeight - was.scrollTop - was.clientHeight < 40;
+      requestAnimationFrame(() => { list.scrollTop = follow ? list.scrollHeight : was.liveScroll ?? 0; });
+      list.addEventListener("scroll", () => { list.liveScroll = list.scrollTop; });
+    } });
+  return parts;
+}
+
+function liveStatus(d) {
+  if (live.error) return { text: live.error, tone: "warn" };
+  const m = d?.match;
+  if (!m) return { text: !d ? "" : d.age === null ? "Dota hasn't sent anything yet" : "In the menu", tone: "" };
+  const phase = m.map.game_state?.replace("DOTA_GAMERULES_STATE_", "");
+  if (phase === "POST_GAME") return { text: "Match over", tone: "" };
+  if (!d.in_match) return { text: "Last match", tone: "" };
+  if (d.age > 10) return { text: "Nothing from the game for a while", tone: "warn" };
+  if (m.map.paused) return { text: "Paused", tone: "warn" };
+  if (phase === "GAME_IN_PROGRESS") return { text: "Live", tone: "on" };
+  return { text: phase === "PRE_GAME" ? "Before the horn" : phase === "HERO_SELECTION" ? "Picking heroes" : "Getting ready", tone: "on" };
+}
+
+function liveScore(map, player) {
+  const phase = map.game_state?.replace("DOTA_GAMERULES_STATE_", "");
+  const timed = ["GAME_IN_PROGRESS", "PRE_GAME", "POST_GAME"].includes(phase);
+  const night = !map.daytime || map.nightstalker_night;
+  const side = (team, name, score) => h("div", { class: `live-team ${team}` },
+    h("span", { class: "live-team-name" }, name, player.team_name === team ? h("span", { class: "live-you" }, "you") : null),
+    h("strong", {}, score ?? 0));
+  const won = { radiant: "Radiant won", dire: "Dire won" }[map.win_team];
+  return h("section", { class: "stat-panel live-score" },
+    side("radiant", "Radiant", map.radiant_score),
+    h("div", { class: "live-clock" }, h("strong", {}, timed ? clock(map.clock_time) : "–:––"),
+      h("span", {}, won || (timed ? (night ? "☾ Night" : "☀ Day") : ""))),
+    side("dire", "Dire", map.dire_score));
+}
+
+function liveBar(label, value, max, cls) {
+  return h("div", { class: "live-bar", role: "img", "aria-label": `${label} ${value} of ${max}` },
+    h("span", { class: `live-bar-fill ${cls}`, style: { width: `${max ? Math.min(100, (value / max) * 100) : 0}%` } }),
+    h("span", { class: "live-bar-text" }, `${value} / ${max}`));
+}
+
+function liveHero(hero, player, map, gameClock) {
+  const who = npcHero(hero.name);
+  // buyback_cooldown is the game time it's ready again, not seconds left
+  const wait = (hero.buyback_cooldown || 0) - map.game_time;
+  const short = hero.buyback_cost - player.gold;
+  const buyback = wait > 0 ? `Buyback at ${clock(hero.buyback_cooldown + gameClock)}`
+    : short > 0 ? `Buyback: ${short.toLocaleString()} gold short` : `Buyback ready (${hero.buyback_cost?.toLocaleString()})`;
+  const upgrades = [hero.aghanims_scepter && "Scepter", hero.aghanims_shard && "Shard"].filter(Boolean);
+  return h("section", { class: `stat-panel live-hero ${hero.alive === false ? "dead" : ""}` },
+    h("img", { class: "live-portrait", src: heroImg(who.key), alt: "" }),
+    h("div", { class: "live-hero-text" },
+      h("div", { class: "live-hero-name" }, h("strong", {}, who.name), h("span", {}, `Level ${hero.level}`), upgrades.length ? h("span", {}, upgrades.join(" · ")) : null),
+      hero.alive === false ? h("div", { class: "live-dead" }, hero.respawn_seconds ? `Dead, back in ${hero.respawn_seconds} s` : "Dead")
+        : [liveBar("Health", hero.health, hero.max_health, "hp"), liveBar("Mana", hero.mana, hero.max_mana, "mp")]),
+    hero.buyback_cost != null ? h("div", { class: `live-buyback ${wait <= 0 && short <= 0 ? "ready" : ""}` }, buyback) : null);
+}
+
+function liveTiles(p, map, m) {
+  const teamKills = p.team_name === "dire" ? map.dire_score : map.radiant_score;
+  const involved = teamKills ? Math.min(100, Math.round(((p.kills + p.assists) / teamKills) * 100)) : 0;
+  return h("div", { class: "stat-tiles" },
+  statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`),
+  statTile("LH / DN", `${p.last_hits} / ${p.denies}`),
+  statTile("Gold", p.gold), statTile("Gold per minute", p.gpm), statTile("XP per minute", p.xpm),
+  statTile("Kill streak", p.kill_streak ?? 0), statTile("Kill participation", `${involved}%`),
+  STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
+}
+
+const liveRule = (id) => S.config.rules.find((r) => r.id === id);
+
+// The latest sounds, newest first, with what set each off
+function liveSounds(sounds) {
+  return h("section", { class: "stat-panel" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Sounds played")),
+    h("div", { class: "live-sounds", tabindex: "0", "aria-label": "Sounds played" }, sounds.slice().reverse().map(([at, file, ruleId]) => {
+      const rule = liveRule(ruleId);
+      const t = rule && describeTrigger(rule.monitor);
+      return h("div", { class: "live-sound" },
+        h("span", { class: "stat-chat-time" }, at === null ? "" : clock(at)),
+        hasMedia(file) ? playButton(file, () => 100) : h("span", {}, "♪"),
+        h("span", { class: "live-sound-name" }, fileName(file)),
+        h("span", { class: "live-sound-why" }, t ? t.title : "Rule since removed"));
+    })));
+}
+
+const GOLD_SOURCES = [["gold_from_creep_kills", "Creeps"], ["gold_from_hero_kills", "Hero kills"], ["gold_from_income", "Passive income"],
+  ["gold_from_shared", "Shared by team"], ["gold_from_summon_kills", "Summons"]];
+
+const liveBars = (title, rows) => h("section", { class: "stat-panel" },
+  h("div", { class: "stat-panel-head" }, h("h2", {}, title)),
+  h("div", { class: "stat-rows" }, rows.map(({ name, n, dot }) => h("div", { class: "stat-row live-plain" },
+    h("span", { class: "stat-name" }, h("span", { class: "t" }, dot ? h("span", { class: "live-dot", style: { background: dot } }) : null, name)),
+    h("span", { class: "stat-bar" }, h("span", { class: "stat-fill", style: { width: `${(n / Math.max(...rows.map((r) => r.n))) * 100}%` } })),
+    h("span", { class: "stat-n" }, n.toLocaleString())))));
+
+const liveGold = (p) => liveBars("Where your gold came from",
+  GOLD_SOURCES.map(([key, name]) => ({ name, n: p[key] || 0 })).filter((r) => r.n).sort((a, b) => b.n - a.n));
+
+// { victimid_7: 2 }: the number is the player id, as in the chat
+const liveKills = (list) => liveBars("Who you killed", Object.entries(list).map(([key, n]) => {
+  const [name, dot] = PLAYER_COLOURS[+key.replace("victimid_", "")] || [key];
+  return { name, dot, n };
+}).sort((a, b) => b.n - a.n));
+
+const LIVE_SERIES = [{ name: "Gold per minute", cls: "gold", at: 1 }, { name: "XP per minute", cls: "xp", at: 2 }];
+
+// Both are "per minute", so they share one axis. Hovering shows the numbers at that time in the legend.
+function liveChart(history) {
+  const W = 640, H = 170, left = 40, right = 8, top = 8, bottom = 22;
+  const first = history[0][0], last = history.at(-1)[0];
+  const highest = Math.max(...history.flatMap((p) => [p[1], p[2]]), 100);
+  const step = [50, 100, 200, 250, 500, 1000, 2500].find((s) => highest / s <= 4) || 5000;
+  const max = Math.ceil(highest / step) * step;
+  const x = (t) => left + ((t - first) / (last - first || 1)) * (W - left - right);
+  const y = (v) => H - bottom - (v / max) * (H - top - bottom);
+  const minutes = (last - first) / 60;
+  const every = [1, 2, 5, 10, 15, 30].find((n) => minutes / n <= 7) || 60;
+  const ticks = [];
+  for (let t = Math.ceil(first / 60 / every) * every * 60; t <= last; t += every * 60) ticks.push(t);
+  const levels = Array.from({ length: max / step + 1 }, (_, i) => i * step);
+  const path = (at) => history.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[at]).toFixed(1)}`).join("");
+
+  // Only numbers go into this markup
+  const plot = h("div", { class: "live-plot" });
+  plot.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img">
+    ${levels.map((v) => `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("")}
+    ${ticks.map((t) => `<text x="${x(t)}" y="${H - 5}" text-anchor="${x(t) > W - 28 ? "end" : "middle"}">${clock(t)}</text>`).join("")}
+    ${LIVE_SERIES.map((s) => `<path class="line ${s.cls}" d="${path(s.at)}"/>`).join("")}
+    <g class="cross" visibility="hidden"><line y1="${top}" y2="${H - bottom}"/>${LIVE_SERIES.map((s) => `<circle class="${s.cls}" r="4"/>`).join("")}</g></svg>`;
+  const svg = plot.firstElementChild, cross = $(".cross", svg);
+  svg.setAttribute("aria-label", `Over the match. Now: ${LIVE_SERIES.map((s) => `${s.name} ${history.at(-1)[s.at]}`).join(", ")}`);
+  const when = h("span", { class: "live-when" });
+  const values = LIVE_SERIES.map(() => h("strong", {}));
+  const show = (p, hover) => {
+    when.textContent = hover ? `At ${clock(p[0])}` : "";
+    LIVE_SERIES.forEach((s, i) => { values[i].textContent = hover ? p[s.at].toLocaleString() : ""; });
+    cross.setAttribute("visibility", hover ? "visible" : "hidden");
+    if (!hover) return;
+    const line = $("line", cross);
+    for (const a of ["x1", "x2"]) line.setAttribute(a, x(p[0]));
+    cross.querySelectorAll("circle").forEach((c, i) => { c.setAttribute("cx", x(p[0])); c.setAttribute("cy", y(p[LIVE_SERIES[i].at])); });
+  };
+  svg.addEventListener("pointermove", (e) => {
+    const box = svg.getBoundingClientRect();
+    const t = first + (((e.clientX - box.left) / box.width) * W - left) / (W - left - right) * (last - first);
+    show(history.reduce((a, b) => (Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a)), true);
+  });
+  svg.addEventListener("pointerleave", () => show(null, false));
+  return h("section", { class: "stat-panel" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Gold and XP")),
+    h("div", { class: "live-legend" }, LIVE_SERIES.map((s, i) => h("span", {}, h("span", { class: `live-key ${s.cls}` }), `${s.name} `, values[i])), when),
+    plot);
+}
+
+function liveItems(items) {
+  const tile = (i) => {
+    const l = statLabel("item", i.name);
+    return h("div", { class: `live-item ${i.cooldown ? "cooling" : ""}`, "data-tip": i.cooldown ? `${l.name}: ready in ${i.cooldown} s` : l.name },
+      h("img", { src: l.img, alt: l.name }), i.cooldown ? h("strong", {}, i.cooldown) : null, i.charges ? h("span", {}, i.charges) : null);
+  };
+  const backpack = (i) => ["slot6", "slot7", "slot8"].includes(i.slot);
+  const packed = items.filter(backpack);
+  return h("section", { class: "stat-panel" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Carrying")),
+    h("div", { class: "live-items" }, items.filter((i) => !backpack(i)).map(tile),
+      packed.length ? [h("span", { class: "hint" }, "Backpack"), ...packed.map(tile)] : null));
+}
+
+// What was said, with its English translation under it
+const chatText = (c) => h("span", { class: "stat-chat-msg" }, c.message,
+  c.translation ? h("span", { class: "chat-translation" }, h("span", { class: "chat-language" }, `${languageName(c.language)}:`), ` ${c.translation}`) : null);
+
+function liveChat(m, downloading) {
+  const row = (c) => {
+    const [colour, hex] = PLAYER_COLOURS[c.player_id] || [`Player ${c.player_id}`, "var(--muted)"];
+    const team = c.player_id < 5 ? "radiant" : "dire";
+    const mine = c.player_id === m.me;
+    return h("div", { class: "live-chat-row" },
+      h("div", { class: "live-chat-meta" },
+        h("span", { class: "live-dot", style: { background: hex } }),
+        h("span", { class: `live-chat-who ${team}`, title: `${colour}, ${team === "radiant" ? "Radiant" : "Dire"}` }, mine ? "You" : colour),
+        h("span", {}, CHAT_CHANNELS[c.channel] || `Channel ${c.channel}`),
+        h("span", { class: "live-chat-time" }, c.clock_time === null ? "" : clock(c.clock_time))),
+      chatText(c));
+  };
+  return h("section", { class: "stat-panel live-chat" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Chat"), h("span", { class: "count" }, m.chat.length)),
+    downloading.length ? h("p", { class: "hint" }, `Getting ${downloading.map(languageName).join(" and ")} translation ready (about 150 MB, once).`) : null,
+    m.chat.length ? h("div", { class: "live-chat-rows", tabindex: "0", "aria-label": "Chat" }, m.chat.map(row))
+      : h("p", { class: "hint" }, "Nobody has said anything yet. Russian, Spanish, Tagalog and Chinese messages are translated to English."));
 }
 
 function renderInspector() {

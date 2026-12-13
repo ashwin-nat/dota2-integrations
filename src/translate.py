@@ -4,8 +4,9 @@ Language detection is `lingua`; translation is CTranslate2 running the Argos Tra
 The Argos *library* is not used (it pulls in torch), only its model packages. A `<lang>->en` package is
 ~150 MB, so it is downloaded the first time that language shows up in chat and kept in `translate_models/`.
 
-`ChatTranslator.on_chat` logs each chat message, then only queues; `run()` is the worker that does the work.
-(`UseStats.on_chat` in src/stats.py also subscribes, to keep the match's chat.)
+`ChatTranslator.on_chat` logs each chat message, then only queues; `run()` is the worker that does the work and
+publishes each translation as `ChatTranslated`. `UseStats` (src/stats.py) and `LiveMatch` (src/live.py) subscribe to
+both the chat and its translations, to save and to show them.
 """
 from __future__ import annotations
 
@@ -22,14 +23,29 @@ from pathlib import Path
 import aiohttp
 import certifi
 
-from src.rules.bus import Event
-from src.state.events import ChatChannel, ChatMessage
+from src.rules.bus import Event, EventBus
+from src.state.events import CHAT_TRANSLATED_KEY, ChatChannel, ChatMessage, ChatTranslated
 
 logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path("translate_models")
 INDEX_URL = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
 TARGET = "en"
+# The newest es->en package (1.9) uses a different tokenizer (bpe.model), which `Model` can't run; 1.0 has the usual one
+PINNED_LINKS = {"es": "https://argos-net.com/v1/translate-es_en-1_0.argosmodel"}
+
+
+async def package_link(session: aiohttp.ClientSession, code: str) -> str:
+    """Where to download a language's package: the pinned one, or the Argos index's."""
+    if code in PINNED_LINKS:
+        return PINNED_LINKS[code]
+    async with session.get(INDEX_URL) as resp:
+        resp.raise_for_status()
+        index = await resp.json(content_type=None)
+    links = [p["links"][0] for p in index if p["from_code"] == code and p["to_code"] == TARGET and p.get("links")]
+    if not links:
+        raise ValueError(f"no {code}->{TARGET} package in the Argos index")
+    return links[0]
 
 
 @dataclass(frozen=True)
@@ -130,17 +146,12 @@ def _session() -> aiohttp.ClientSession:
 
 async def download_model(code: str) -> None:
     async with _session() as session:
-        async with session.get(INDEX_URL) as resp:
-            resp.raise_for_status()
-            index = await resp.json(content_type=None)
-        links = [p["links"][0] for p in index if p["from_code"] == code and p["to_code"] == TARGET and p.get("links")]
-        if not links:
-            raise ValueError(f"no {code}->{TARGET} package in the Argos index")
+        link = await package_link(session, code)
         MODELS_DIR.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=MODELS_DIR, suffix=".argosmodel", delete=False) as tmp:
             tmp_path = Path(tmp.name)
             try:
-                async with session.get(links[0]) as resp:
+                async with session.get(link) as resp:
                     resp.raise_for_status()
                     async for chunk in resp.content.iter_chunked(1 << 16):
                         tmp.write(chunk)
@@ -164,13 +175,18 @@ class ChatTranslator:
     MAX_PENDING = 5  # messages kept per language while its model downloads
     QUEUE_SIZE = 50
 
-    def __init__(self) -> None:
+    def __init__(self, bus: EventBus) -> None:
+        self._bus = bus
         self._queue: asyncio.Queue[ChatMessage] = asyncio.Queue(self.QUEUE_SIZE)
         self._detector: Detector | None = None
         self._models: dict[str, Model] = {}
         self._downloading: dict[str, asyncio.Task] = {}
         self._pending: dict[str, list[ChatMessage]] = {}
         self._failed_at: dict[str, float] = {}
+
+    def downloading(self) -> list[str]:
+        """Languages whose model is being downloaded; their messages are translated once it's here."""
+        return sorted(self._downloading)
 
     def on_chat(self, event: Event) -> None:
         """Bus handler: log the message, then queue it for translation (never block the update)."""
@@ -213,6 +229,7 @@ class ChatTranslator:
             return
         text = await asyncio.to_thread(model.translate, msg.message)
         logger.info(f"Chat [{channel_name(msg)}] player {msg.player_id} ({code}->{TARGET}): {text}")
+        self._bus.emit(CHAT_TRANSLATED_KEY, ChatTranslated(msg, code, text))
 
     def _request_model(self, msg: ChatMessage, code: str) -> None:
         if time.monotonic() - self._failed_at.get(code, -self.RETRY_AFTER) < self.RETRY_AFTER:

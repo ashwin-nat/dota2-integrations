@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 RULES_PATH = Path("rules.json")
 
-from src import dota_setup, osutil, packs, sharing, sound_packs, stats, translate, tray
+from src import dota_setup, live, osutil, packs, sharing, sound_packs, stats, translate, tray
 from src.config_ui import setup_config_ui
 from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
 from src.lighting import load_lighting_controller
@@ -30,7 +30,7 @@ from src.rules.actions.sound import CLIP_PLAYED_KEY
 from src.rules.bus import EventBus
 from src.rules.uses_monitor import USES_KEY
 from src.sound import SoundManager
-from src.state.events import GAME_ENDED_KEY, event_key
+from src.state.events import CHAT_TRANSLATED_KEY, GAME_ENDED_KEY, event_key
 from src.state.store import GameState
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,13 @@ async def main(
     bus.subscribe(GAME_ENDED_KEY, use_stats.on_game_ended, persistent=True)
     bus.subscribe(stats.MATCH_FINISHED_KEY, stats_writer.on_event, persistent=True)
     bus.subscribe(stats.CHAT_ADDED_KEY, stats_writer.on_event, persistent=True)
-    chat_translator = translate.ChatTranslator()
+    chat_translator = translate.ChatTranslator(bus)
+    live_match = live.LiveMatch(chat_translator.downloading)
+    bus.subscribe(USES_KEY, live_match.on_use, persistent=True)
+    bus.subscribe(CLIP_PLAYED_KEY, live_match.on_clip_played, persistent=True)
+    bus.subscribe(event_key("chat_message"), live_match.on_chat, persistent=True)
+    bus.subscribe(CHAT_TRANSLATED_KEY, live_match.on_chat_translated, persistent=True)
+    bus.subscribe(CHAT_TRANSLATED_KEY, use_stats.on_chat_translated, persistent=True)
     bus.subscribe(event_key("chat_message"), chat_translator.on_chat, persistent=True)
     bus.subscribe(event_key("chat_message"), use_stats.on_chat, persistent=True)
     counts = ", ".join(f"{n} {t}" for t, n in compiled.counts().items())
@@ -187,6 +193,7 @@ async def main(
             data = await queue.get()
             try:
                 state.update(data)
+                live_match.update(data)
             except Exception as e:
                 timestamp = datetime.now().strftime("%Y_%m_%d_%H_%M_%S_%f")
                 file_name = f"error_dump_{timestamp}.json"
@@ -216,7 +223,7 @@ async def main(
         asyncio.create_task(
             serve(
                 queue,
-                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, stats_store, shutdown=stop.set, recording=recorder is not None, on_packs_change=apply_packs),
+                lambda app: setup_config_ui(app, RULES_PATH, reload_rules, sound, stats_store, live_match, shutdown=stop.set, recording=recorder is not None, on_packs_change=apply_packs),
                 on_started=_open_editor,
                 recorder=recorder,
                 state=state,
