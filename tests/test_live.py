@@ -39,7 +39,7 @@ def test_shows_the_current_match_without_account_details():
     assert match["items"] == [{"slot": "slot0", "name": "item_blink", "cooldown": 4, "charges": None}]
     assert match["ability"] == {"axe_berserkers_call": 1} and match["clip"] == {"media/a.mp3": 1}
     assert match["sounds"] == [(1, "media/a.mp3", "r")]
-    assert "steamid" not in match["player"] and "name" not in match["player"]
+    assert "steamid" not in match["player"] and match["player"]["name"] == "me"
 
 
 def test_the_last_match_stays_until_the_next_one():

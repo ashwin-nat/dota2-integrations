@@ -20,7 +20,7 @@ from src.stats import CLIP
 
 MAP_FIELDS = ("matchid", "game_state", "clock_time", "game_time", "daytime", "nightstalker_night", "radiant_score",
               "dire_score", "paused", "win_team")
-PLAYER_FIELDS = ("kills", "deaths", "assists", "last_hits", "denies", "kill_streak", "gold", "gold_reliable",
+PLAYER_FIELDS = ("name", "kills", "deaths", "assists", "last_hits", "denies", "kill_streak", "gold", "gold_reliable",
                  "gold_unreliable", "gpm", "xpm", "team_name", "gold_from_hero_kills", "gold_from_creep_kills",
                  "gold_from_summon_kills", "gold_from_income", "gold_from_shared", "kill_list")
 HERO_FIELDS = ("name", "level", "alive", "respawn_seconds", "buyback_cost", "buyback_cooldown", "health", "max_health",
