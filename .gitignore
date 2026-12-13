@@ -10,6 +10,7 @@ logs/
 *.json
 # The editor data files are source, not samples
 !src/config_ui/static/permanent_buffs.json
+!src/config_ui/static/benchmarks.json
 
 media/*
 
