@@ -9,12 +9,15 @@ stats.db with `StatsStore`. A match that never reaches post-game (left mid-game,
 not written. Chat goes on after the first post-game update ("gg"), so a message for a finished
 match is published on its own (`ChatAdded`) and appended. The bus handlers do no I/O.
 
-Chat only says who wrote a message by player id (0-4 Radiant, 5-9 Dire). Which hero each id
-played comes from OpenDota (`src/opendota.py`), looked up when the editor first shows the match.
+Your end result (gold, last hits, items, the GPM and XPM curve) is added by `LiveMatch` (src/live.py) as
+`MatchDetails`. GSI knows nothing about the other players (chat only gives a player id, 0-4 Radiant, 5-9
+Dire) and never sends damage: their heroes, names and results and everyone's damage come from OpenDota
+(`src/opendota.py`), looked up when the editor first shows the match.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import time
@@ -27,7 +30,6 @@ from typing import Any
 
 import aiosqlite
 
-from src.opendota import Player
 from src.rules.actions.sound import ClipPlayed
 from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.uses_monitor import ABILITY, ITEM, Use
@@ -43,6 +45,7 @@ STATS_DB = Path("stats.db")
 CLIP = "clip"  # the kind of a played sound clip; spells and items are ABILITY and ITEM
 
 MATCH_FINISHED_KEY = "stats:match_finished"  # the bus key a match is published under at post-game
+MATCH_DETAILS_KEY = "stats:match_details"  # your end result, right after the match is published
 CHAT_ADDED_KEY = "stats:chat_added"  # chat in a match already published (post-game)
 
 
@@ -84,6 +87,13 @@ class TranslationAdded(EventPayload):
     """The translation of a message in a match that was already published."""
     matchid: str
     line: ChatLine
+
+
+@dataclass(frozen=True)
+class MatchDetails(EventPayload):
+    """How a match ended for you, as `LiveMatch` had it, to add to the saved match."""
+    matchid: str
+    data: dict  # map, player, hero, items, me, history: see `LiveMatch.view`
 
 
 @dataclass
@@ -180,18 +190,18 @@ class UseStats:
 
 
 class StatsWriter:
-    """Saves each finished match and its later chat. Subscribe `on_event` to `MATCH_FINISHED_KEY` and
-    `CHAT_ADDED_KEY`, and run `workers()`.
+    """Saves each finished match, its details and its later chat. Subscribe `on_event` to
+    `MATCH_FINISHED_KEY`, `MATCH_DETAILS_KEY` and `CHAT_ADDED_KEY`, and run `workers()`.
 
     Like the action executors: the bus handler only queues, a worker does the (async) write, in order.
     """
 
     def __init__(self, store: StatsStore) -> None:
         self._store = store
-        self._queue: asyncio.Queue[MatchFinished | ChatAdded | TranslationAdded] = asyncio.Queue()
+        self._queue: asyncio.Queue[MatchFinished | MatchDetails | ChatAdded | TranslationAdded] = asyncio.Queue()
 
     def on_event(self, event: Event) -> None:
-        if isinstance(event.payload, MatchFinished | ChatAdded | TranslationAdded):
+        if isinstance(event.payload, MatchFinished | MatchDetails | ChatAdded | TranslationAdded):
             self._queue.put_nowait(event.payload)
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
@@ -203,6 +213,8 @@ class StatsWriter:
             item = await self._queue.get()
             if isinstance(item, MatchFinished):
                 await self._store.save(item)
+            elif isinstance(item, MatchDetails):
+                await self._store.save_details(item.matchid, item.data)
             elif isinstance(item, TranslationAdded):
                 await self._store.add_translation(item.matchid, item.line)
             else:
@@ -213,7 +225,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS matches (
     matchid  TEXT PRIMARY KEY,
     ended_at INTEGER NOT NULL,  -- Unix seconds, by the game's clock
-    hero     TEXT
+    hero     TEXT,
+    details  TEXT,              -- JSON, MatchDetails.data
+    opendota TEXT               -- JSON, opendota.parse_match, once OpenDota has the match
 );
 CREATE TABLE IF NOT EXISTS uses (
     matchid TEXT NOT NULL REFERENCES matches(matchid),
@@ -231,14 +245,10 @@ CREATE TABLE IF NOT EXISTS chat (  -- in the order it was said (rowid)
     language    TEXT,            -- what it was translated from, e.g. 'ru'; NULL if it wasn't
     translation TEXT             -- in English
 );
-CREATE TABLE IF NOT EXISTS players (  -- from OpenDota, once it has the match
-    matchid   TEXT NOT NULL REFERENCES matches(matchid),
-    player_id INTEGER NOT NULL,
-    hero_id   INTEGER NOT NULL,
-    name      TEXT,              -- Steam name when OpenDota looked it up; None if the profile is private
-    PRIMARY KEY (matchid, player_id)
-);
 """
+
+# Columns a stats.db from an older version doesn't have yet
+_ADDED_COLUMNS = {"chat": {"language", "translation"}, "matches": {"details", "opendota"}}
 
 
 class StatsStore:
@@ -252,7 +262,8 @@ class StatsStore:
         try:
             async with self._connect() as db:
                 await db.execute(
-                    "INSERT OR REPLACE INTO matches (matchid, ended_at, hero) VALUES (?, ?, ?)",
+                    "INSERT INTO matches (matchid, ended_at, hero) VALUES (?, ?, ?)"
+                    " ON CONFLICT (matchid) DO UPDATE SET ended_at = excluded.ended_at, hero = excluded.hero",
                     (match.matchid, match.ended_at, match.hero),
                 )
                 await db.execute("DELETE FROM uses WHERE matchid = ?", (match.matchid,))
@@ -294,25 +305,30 @@ class StatsStore:
         except sqlite3.Error as e:
             logger.warning(f"Could not save a chat translation for match {matchid}: {e}")
 
-    async def players(self, matchid: str) -> dict[int, Player]:
-        """Who played which hero in the match, by player id; empty until `save_players`."""
-        if not self._path.exists():
-            return {}
-        async with self._connect() as db:
-            async with db.execute("SELECT player_id, hero_id, name FROM players WHERE matchid = ?", (matchid,)) as rows:
-                return {pid: Player(hero_id, name) async for pid, hero_id, name in rows}
+    async def save_details(self, matchid: str, details: dict) -> None:
+        """Add your end result to a saved match. Logs, not raises, a failure."""
+        await self._save_json(matchid, "details", details)
 
-    async def save_players(self, matchid: str, players: dict[int, Player]) -> None:
-        """Store the match's players (from OpenDota). Logs, not raises, a failure."""
+    async def save_opendota(self, matchid: str, match: dict) -> None:
+        """Add what OpenDota knows to a saved match. Logs, not raises, a failure."""
+        await self._save_json(matchid, "opendota", match)
+
+    async def _save_json(self, matchid: str, column: str, data: dict) -> None:
         try:
             async with self._connect() as db:
-                await db.executemany(
-                    "INSERT OR REPLACE INTO players (matchid, player_id, hero_id, name) VALUES (?, ?, ?, ?)",
-                    [(matchid, pid, p.hero_id, p.name) for pid, p in players.items()],
-                )
+                await db.execute(f"UPDATE matches SET {column} = ? WHERE matchid = ?", (json.dumps(data), matchid))
                 await db.commit()
         except sqlite3.Error as e:
-            logger.warning(f"Could not save the players of match {matchid}: {e}")
+            logger.warning(f"Could not save the {column} of match {matchid}: {e}")
+
+    async def opendota(self, matchid: str) -> dict | None:
+        """What OpenDota knows about the match; None until `save_opendota`."""
+        if not self._path.exists():
+            return None
+        async with self._connect() as db:
+            async with db.execute("SELECT opendota FROM matches WHERE matchid = ?", (matchid,)) as rows:
+                row = await rows.fetchone()
+        return json.loads(row[0]) if row and row[0] else None
 
     async def matches(self) -> list[dict]:
         """Every saved match with its uses, newest first."""
@@ -321,7 +337,10 @@ class StatsStore:
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             async with db.execute("SELECT * FROM matches ORDER BY ended_at DESC") as rows:
-                matches = [dict(r) | {ABILITY: {}, ITEM: {}, CLIP: {}, "chat": []} async for r in rows]
+                matches = [
+                    dict(r) | {ABILITY: {}, ITEM: {}, CLIP: {}, "chat": []}
+                    | {k: r[k] and json.loads(r[k]) for k in ("details", "opendota")} async for r in rows
+                ]
             by_id = {m["matchid"]: m for m in matches}
             async with db.execute("SELECT matchid, kind, name, count FROM uses ORDER BY count DESC, name") as rows:
                 async for r in rows:
@@ -337,11 +356,12 @@ class StatsStore:
     async def _connect(self) -> AsyncGenerator[aiosqlite.Connection]:
         async with aiosqlite.connect(self._path, timeout=5) as db:
             await db.executescript(_SCHEMA)
-            async with db.execute("PRAGMA table_info(chat)") as rows:
-                columns = {row[1] async for row in rows}
-            for column in {"language", "translation"} - columns:  # a stats.db from before translations were saved
-                with suppress(sqlite3.OperationalError):  # another connection just added it
-                    await db.execute(f"ALTER TABLE chat ADD COLUMN {column} TEXT")
+            for table, wanted in _ADDED_COLUMNS.items():
+                async with db.execute(f"PRAGMA table_info({table})") as rows:
+                    columns = {row[1] async for row in rows}
+                for column in wanted - columns:
+                    with suppress(sqlite3.OperationalError):  # another connection just added it
+                        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             yield db
 
 

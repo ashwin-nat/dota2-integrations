@@ -1,8 +1,9 @@
 """The match being played right now, for the editor's Live tab (GET /api/live).
 
 `LiveMatch.update` keeps the parts of each GSI payload the page shows; spell, item and clip counts, chat
-and its translations come from the bus. Nothing is stored: src/stats.py saves finished matches. Unlike
-there, demo mode counts too, and the last match stays visible after it ends until another one starts.
+and its translations come from the bus. Nothing is stored here, but at post-game your end result is handed
+to src/stats.py (`MatchDetails`) to save with the match. Unlike there, demo mode counts too, and the last
+match stays visible after it ends until another one starts.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from src.rules.bus import Event
 from src.rules.uses_monitor import ABILITY, ITEM, Use
 from src.state.abilities import _strip_tag_from_name
 from src.state.events import ChatMessage, ChatTranslated
-from src.stats import CLIP
+from src.stats import CLIP, MatchDetails
 
 MAP_FIELDS = ("matchid", "game_state", "clock_time", "game_time", "daytime", "nightstalker_night", "radiant_score",
               "dire_score", "paused", "win_team")
@@ -27,6 +28,7 @@ HERO_FIELDS = ("name", "level", "alive", "respawn_seconds", "buyback_cost", "buy
                "mana", "max_mana", "aghanims_scepter", "aghanims_shard")
 
 IN_PROGRESS = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
+POST_GAME = "DOTA_GAMERULES_STATE_POST_GAME"
 CLOCK_RUNS = (IN_PROGRESS, "DOTA_GAMERULES_STATE_PRE_GAME")  # the states whose clock is the in-game clock
 
 
@@ -44,6 +46,11 @@ class _Match:
     chat: list[ChatMessage] = field(default_factory=list)
     translations: dict[ChatMessage, ChatTranslated] = field(default_factory=dict)
     clock_offset: int | None = None  # chat's game_time minus the in-game clock
+    ended: bool = False  # its details were handed over
+
+    def details(self) -> dict:
+        return {"map": self.map, "player": self.player, "hero": self.hero, "items": self.items, "me": self.me,
+                "history": self.history}
 
 
 def _pick(data: dict | None, fields: tuple[str, ...]) -> dict:
@@ -66,7 +73,9 @@ class LiveMatch:
     MAX_CHAT = 300
     MAX_SOUNDS = 50
 
-    def __init__(self, downloading: Callable[[], list[str]] = list) -> None:
+    def __init__(self, downloading: Callable[[], list[str]] = list,
+                 on_ended: Callable[[MatchDetails], None] = lambda details: None) -> None:
+        self._on_ended = on_ended  # gets your end result once per match, at its post-game
         self._downloading = downloading  # languages whose translation model is being fetched
         self._match: _Match | None = None
         self._in_match = False
@@ -101,6 +110,9 @@ class LiveMatch:
         if map.get("game_state") in CLOCK_RUNS and "game_time" in map and "clock_time" in map:
             match.clock_offset = map["game_time"] - map["clock_time"]
         self._sample(match)
+        if map.get("game_state") == POST_GAME and not match.ended:
+            match.ended = True
+            self._on_ended(MatchDetails(match.matchid, match.details()))
 
     def _sample(self, match: _Match) -> None:
         clock = match.map.get("clock_time")
@@ -140,7 +152,7 @@ class LiveMatch:
             return out
         counts = {kind: {name: n for (k, name), n in m.uses.items() if k == kind} for kind in (ABILITY, ITEM, CLIP)}
         out["match"] = {
-            "map": m.map, "player": m.player, "hero": m.hero, "items": m.items, "me": m.me, "history": m.history, **counts,
+            **m.details(), **counts,
             "sounds": m.sounds,
             "chat": [self._chat_line(m, msg) for msg in m.chat],
         }

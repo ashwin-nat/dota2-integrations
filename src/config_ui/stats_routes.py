@@ -8,8 +8,8 @@ from src.stats import StatsStore
 
 
 def setup_stats(app: web.Application, store: StatsStore, live: LiveMatch) -> None:
-    """Mount /api/stats: every finished match with its spell, item and clip counts and its chat,
-    /api/stats/{matchid}/players: which hero each player id played, and /api/live: the match going on now."""
+    """Mount /api/stats: every finished match with its spell, item and clip counts, end result and chat,
+    /api/stats/{matchid}/players: every player's hero, result and damage, from OpenDota, and /api/live: the match going on now."""
     routes = web.RouteTableDef()
 
     @routes.get("/api/live")
@@ -22,17 +22,13 @@ def setup_stats(app: web.Application, store: StatsStore, live: LiveMatch) -> Non
 
     @routes.get("/api/stats/{matchid}/players")
     async def get_players(request: web.Request) -> web.Response:
-        """Saved players, else looked up on OpenDota and saved. `players` is null if OpenDota hasn't got the match yet."""
+        """The match as `opendota.parse_match` gives it: saved, else looked up and saved. `players` is null if OpenDota hasn't got it yet."""
         matchid = request.match_info["matchid"]
         if not matchid.isdigit():
             raise web.HTTPNotFound()
-        players = await store.players(matchid)
-        if not players:
-            players = await opendota.match_players(matchid)
-            if players:
-                await store.save_players(matchid, players)
-        return web.json_response({"players": None if not players else {
-            str(pid): {"hero_id": p.hero_id, "name": p.name} for pid, p in players.items()
-        }})
+        match = await store.opendota(matchid)
+        if match is None and (match := await opendota.match(matchid)):
+            await store.save_opendota(matchid, match)
+        return web.json_response(match or {"players": None})
 
     app.add_routes(routes)

@@ -100,7 +100,7 @@ const S = {
   stats: null,        // /api/stats matches, newest first; null until loaded
   statsMatch: "",     // Stats tab: "" for all matches, else the match id shown
   statsOpen: new Set(), // Stats tab: lists showing every row, not just the top ones
-  statsPlayers: new Map(), // Stats tab: match id -> { player id: { hero_id, name } }, "loading", or null if OpenDota hasn't got it
+  openDota: new Map(), // match id -> the finished match with everyone's result (src/opendota.py), "loading", or null if OpenDota hasn't got it
 };
 
 const lookup = { items: new Map(), abilities: new Map() };
@@ -3033,11 +3033,20 @@ const STAT_TOP = 10; // rows a list shows until "Show all"
 async function loadStats() {
   try {
     S.stats = (await api("/api/stats")).matches;
+    for (const m of S.stats) if (m.opendota) S.openDota.set(m.matchid, m.opendota);
   } catch {
     S.stats = S.stats || [];
     toast("Couldn't load the stats.", "err");
   }
   if (S.tab === "stats") render();
+  lookUpOlderMatches();
+}
+
+// Matches nobody opened yet have no result from OpenDota, so the list can't say won or lost: get the newest ones
+async function lookUpOlderMatches() {
+  const missing = S.stats.slice(0, 20).filter((m) => !S.openDota.has(m.matchid));
+  for (const m of missing) if (!S.openDota.has(m.matchid)) await loadOpenDota(m.matchid);
+  if (missing.length && S.tab === "stats" && !S.statsMatch) render();
 }
 
 const npcHero = (npc) => {
@@ -3118,7 +3127,8 @@ function statBars({ kind, title, units, empty }, rows, perMatch) {
 }
 
 function statMatchRow(m) {
-  const hero = npcHero(m.hero);
+  const hero = npcHero(m.hero), r = matchResult(m);
+  const won = r?.player.team_name && r.map.win_team ? r.map.win_team === r.player.team_name : null;
   const pick = () => { S.statsMatch = m.matchid; S.statsOpen.clear(); render(); };
   // A div, not a button: it holds the OpenDota link
   return h("div", {
@@ -3126,7 +3136,9 @@ function statMatchRow(m) {
     onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(); } },
   },
     h("span", { class: "stat-match-img", style: m.hero ? { backgroundImage: `url("${heroImg(hero.key)}")` } : null }),
-    h("span", { class: "stat-name" }, h("span", { class: "t" }, hero.name),
+    h("span", { class: "stat-name" }, h("span", { class: "t" }, hero.name,
+        won !== null ? h("span", { class: won ? "live-above" : "live-below" }, won ? "Won" : "Lost") : null,
+        r?.player.kills != null ? h("span", { class: "kda" }, `${r.player.kills} / ${r.player.deaths} / ${r.player.assists}`) : null),
       h("span", { class: "s" }, `${statDate(m.ended_at)} · match ${m.matchid} · `, openDotaLink(m.matchid))),
     h("span", { class: "stat-match-sums" }, STAT_KINDS.map((k) => {
       const n = sumCounts(m[k.kind]);
@@ -3134,16 +3146,17 @@ function statMatchRow(m) {
     })));
 }
 
-// Which hero each player id played, from OpenDota (the server saves it once found)
-async function loadStatPlayers(matchid) {
-  S.statsPlayers.set(matchid, "loading");
-  let players = null;
-  try {
-    players = (await api(`/api/stats/${encodeURIComponent(matchid)}/players`)).players;
-  } catch { /* shown as player numbers, with a retry */ }
-  S.statsPlayers.set(matchid, players);
+// Everyone's hero, name and result, from OpenDota (the server saves it once found)
+async function loadOpenDota(matchid) {
+  S.openDota.set(matchid, "loading");
+  const match = await api(`/api/stats/${encodeURIComponent(matchid)}/players`).catch(() => null); // shown as missing, with a retry
+  S.openDota.set(matchid, match?.players ? match : null);
   if (S.tab === "stats" && S.statsMatch === matchid) render();
 }
+const openDotaMatch = (matchid) => {
+  const match = S.openDota.get(matchid);
+  return match === "loading" ? null : match;
+};
 
 const CHAT_CHANNELS = { 11: "All", 12: "Team" };
 
@@ -3162,21 +3175,88 @@ function chatWho(pid, { hero, name }) {
 }
 
 function statChat(match) {
-  if (!S.statsPlayers.has(match.matchid)) loadStatPlayers(match.matchid);
-  const players = S.statsPlayers.get(match.matchid);
-  const known = players && players !== "loading";
+  const players = openDotaMatch(match.matchid)?.players;
   return h("section", { class: "stat-panel stat-chat" },
     h("div", { class: "stat-panel-head" }, h("h2", {}, "Chat"), h("span", { class: "count" }, match.chat.length)),
     !match.chat.length ? h("p", { class: "hint" }, "Nobody said anything.") : null,
-    match.chat.length && players === null ? h("p", { class: "hint" }, "OpenDota doesn't have this match yet, so players show by colour. ",
-      h("button", { class: "btn btn-sm", onclick: () => loadStatPlayers(match.matchid) }, "Try again")) : null,
     h("div", { class: "stat-chat-rows" }, match.chat.map((c) => {
       return h("div", { class: "stat-chat-row" },
         h("span", { class: "stat-chat-time" }, c.clock_time === null ? "–" : clock(c.clock_time)),
-        chatWho(c.player_id, opendotaPlayer(known ? players[c.player_id] : null)),
+        chatWho(c.player_id, opendotaPlayer(players?.[c.player_id])),
         h("span", { class: "stat-chat-channel" }, CHAT_CHANNELS[c.channel] || `Channel ${c.channel}`),
         chatText(c));
     })));
+}
+
+// How a finished match ended, shaped like the Live tab's match so its panels can show it. From what Soundbo saw
+// (`details`), filled in by OpenDota; matches from before Soundbo kept the result have only OpenDota's.
+function matchResult(match) {
+  const od = openDotaMatch(match.matchid), details = match.details;
+  if (!details && od?.duration == null) return null;
+  const me = details?.me ?? Object.keys(od.players).map(Number).find((pid) => opendotaPlayer(od.players[pid]).hero?.key === npcHero(match.hero).key);
+  const mine = od?.players[me];
+  return {
+    me, mine,
+    map: details?.map || { matchid: match.matchid, game_state: "DOTA_GAMERULES_STATE_POST_GAME", clock_time: od.duration,
+      radiant_score: od.radiant_score, dire_score: od.dire_score, win_team: od.radiant_win ? "radiant" : "dire" },
+    player: { ...mine, ...details?.player, team_name: me === undefined ? undefined : me < 5 ? "radiant" : "dire" },
+    hero: { name: match.hero, level: mine?.level, ...details?.hero },
+    items: details?.items || [], history: details?.history || [],
+  };
+}
+
+const SCORE_COLUMNS = [["K / D / A", (p) => `${p.kills} / ${p.deaths} / ${p.assists}`], ["LH / DN", (p) => `${p.last_hits} / ${p.denies}`],
+  ["GPM", (p) => p.gpm], ["XPM", (p) => p.xpm], ["Net worth", (p) => p.net_worth], ["Towers", (p) => p.tower_damage], ["Healing", (p) => p.hero_healing]];
+const hasDamage = (od) => !!od && Object.values(od.players).some((p) => p.hero_damage != null);
+
+// Everyone's result, both teams by damage to heroes
+function scoreboard(od, me) {
+  const players = Object.entries(od.players).map(([pid, p]) => ({ ...p, pid: +pid }));
+  const most = Math.max(...players.map((p) => p.hero_damage || 0), 1);
+  const number = (n) => (n == null ? "–" : n.toLocaleString());
+  const team = (key, name) => h("tbody", { class: key },
+    h("tr", {}, h("th", { colspan: SCORE_COLUMNS.length + 2, scope: "rowgroup" }, name, (od.radiant_win ? "radiant" : "dire") === key ? h("span", { class: "won" }, "won") : null)),
+    players.filter((p) => (p.pid < 5) === (key === "radiant")).sort((a, b) => b.hero_damage - a.hero_damage).map((p) => h("tr", { class: p.pid === me ? "you" : "" },
+      h("td", {}, chatWho(p.pid, opendotaPlayer(p))),
+      h("td", { class: "dmg" }, h("span", { class: "stat-bar", "aria-hidden": "true" }, h("span", { class: "stat-fill", style: { width: `${((p.hero_damage || 0) / most) * 100}%` } })), h("strong", {}, number(p.hero_damage))),
+      SCORE_COLUMNS.map(([, value]) => h("td", {}, number(value(p)))))));
+  return h("section", { class: "stat-panel scoreboard" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Damage and results")),
+    h("div", { class: "scoreboard-scroll", tabindex: "0", role: "region", "aria-label": "Everyone's results" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Player", "Hero damage", ...SCORE_COLUMNS.map(([name]) => name)].map((name) => h("th", { scope: "col" }, name)))),
+      team("radiant", "Radiant"), team("dire", "Dire"))));
+}
+
+// "more than 94% of Invokers": against recent matches on the same hero, by OpenDota
+const rankNote = (p, stat, hero) => p.ranks?.[stat] != null && p[stat] > 0 ? `more than ${p.ranks[stat]}% of ${npcHero(hero).name} players` : null;
+
+function statMatch(match) {
+  if (!S.openDota.has(match.matchid)) loadOpenDota(match.matchid);
+  const state = S.openDota.get(match.matchid), od = openDotaMatch(match.matchid), r = matchResult(match);
+  const missing = state === "loading" ? h("p", { class: "hint" }, "Getting everyone's results from OpenDota…")
+    : !od ? h("p", { class: "hint" }, "OpenDota doesn't have this match yet, so there's no damage and players show by colour. It usually takes a few minutes. ",
+      h("button", { class: "btn btn-sm", onclick: () => { loadOpenDota(match.matchid); render(); } }, "Try again")) : null;
+  const uses = STAT_KINDS.map((k) => statTile(k.total, sumCounts(match[k.kind])));
+  const bars = STAT_KINDS.map((k) => statBars(k, statTotals([match], k.kind), true));
+  if (!r) return [missing, h("div", { class: "stat-tiles" }, uses), h("div", { class: "stat-panels" }, bars), statChat(match)];
+  const p = r.player, gold = goldSources(p);
+  const amount = (label, stat) => p[stat] ? liveTile(label, p[stat].toLocaleString(), rankNote(p, stat, match.hero)) : null;
+  return h("div", { class: "stat-result" },
+    liveScore(r.map, p),
+    missing,
+    h("div", { class: "stat-tiles" },
+      p.kills != null ? [statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`), statTile("Kill participation", `${killShare(p, r.map)}%`)] : null,
+      amount("Hero damage", "hero_damage"), amount("Tower damage", "tower_damage"), amount("Healing", "hero_healing"),
+      p.net_worth ? statTile("Net worth", p.net_worth) : null, uses),
+    p.gpm != null ? farmPanel(r.hero, p, expectedStats(r.hero, r.map.clock_time), null) : null,
+    hasDamage(od) ? scoreboard(od, r.me) : null,
+    r.history.length > 1 ? liveChart(r.history) : null,
+    h("div", { class: "stat-panels" },
+      gold.length ? liveBars("Where your gold came from", gold) : null,
+      Object.keys(p.kill_list || {}).length ? liveKills(r) : null,
+      r.items.length ? liveItems(r.items.map((i) => ({ ...i, cooldown: 0 })), "Final items") : null,
+      bars),
+    statChat(match));
 }
 
 function renderStats() {
@@ -3190,23 +3270,20 @@ function renderStats() {
   }
   const match = S.stats.find((m) => m.matchid === S.statsMatch);
   if (!match) S.statsMatch = "";
-  const scope = match ? [match] : S.stats;
   head.append(h("select", { "aria-label": "Show stats for", onchange: (e) => { S.statsMatch = e.target.value; S.statsOpen.clear(); render(); } },
     h("option", { value: "", selected: !match }, `All matches (${S.stats.length})`),
     S.stats.map((m) => h("option", { value: m.matchid, selected: m === match }, `${npcHero(m.hero).name} · ${statDate(m.ended_at)}`))));
   if (match) head.append(h("button", { class: "btn btn-sm", onclick: () => { S.statsMatch = ""; S.statsOpen.clear(); render(); } }, "All matches"));
-  const tiles = h("div", { class: "stat-tiles" },
-    match ? null : statTile("Matches", S.stats.length),
-    STAT_KINDS.map((k) => statTile(k.total, scope.reduce((a, m) => a + sumCounts(m[k.kind]), 0))));
   return [
     head,
-    match ? h("p", { class: "hint" }, `${npcHero(match.hero).name} · ${statDate(match.ended_at)} · match ${match.matchid} · `, openDotaLink(match.matchid)) : h("p", { class: "hint" }, "Every spell cast, item used and sound played, over all your finished matches. Pick a match below to see just that one."),
-    tiles,
-    h("div", { class: "stat-panels" }, STAT_KINDS.map((k) => statBars(k, statTotals(scope, k.kind), !!match))),
-    match ? statChat(match) : null,
+    match ? h("p", { class: "hint" }, `${npcHero(match.hero).name} · ${statDate(match.ended_at)} · match ${match.matchid} · `, openDotaLink(match.matchid)) : h("p", { class: "hint" }, "Every spell cast, item used and sound played, over all your finished matches. Pick a match below to see how it went."),
+    match ? statMatch(match) : [
+      h("div", { class: "stat-tiles" }, statTile("Matches", S.stats.length),
+        STAT_KINDS.map((k) => statTile(k.total, S.stats.reduce((a, m) => a + sumCounts(m[k.kind]), 0)))),
+      h("div", { class: "stat-panels" }, STAT_KINDS.map((k) => statBars(k, statTotals(S.stats, k.kind), false)))],
     h("div", { class: "section-title" }, "Matches", h("span", { class: "count" }, S.stats.length)),
     h("div", { class: "stat-matches" }, S.stats.map(statMatchRow)),
-  ];
+  ].flat();
 }
 
 // ---- Live tab ----
@@ -3278,16 +3355,16 @@ async function lookUpLivePlayers() {
   if (!m || !liveFinished(m)) return;
   const id = m.map.matchid;
   if (lookups.match !== id) Object.assign(lookups, { match: id, tries: 0, at: 0 });
-  if (S.statsPlayers.get(id) || lookups.tries >= LIVE_LOOKUPS || Date.now() - lookups.at < LIVE_LOOKUP_EVERY) return;
+  if (openDotaMatch(id) || lookups.tries >= LIVE_LOOKUPS || Date.now() - lookups.at < LIVE_LOOKUP_EVERY) return;
   lookups.tries += 1;
   lookups.at = Date.now();
-  const { players } = await api(`/api/stats/${id}/players`).catch(() => ({}));
-  if (players) S.statsPlayers.set(id, players); // the next update shows them
+  const match = await api(`/api/stats/${id}/players`).catch(() => null);
+  if (match?.players) S.openDota.set(id, match); // the next update shows them
 }
 
 function livePlayer(m, pid) {
-  const players = S.statsPlayers.get(m.map.matchid);
-  if (players && players !== "loading" && players[pid]) return opendotaPlayer(players[pid]);
+  const players = openDotaMatch(m.map.matchid)?.players;
+  if (players?.[pid]) return opendotaPlayer(players[pid]);
   if (pid !== m.me) return {};
   return { hero: m.hero.name && npcHero(m.hero.name), name: m.player.name };
 }
@@ -3347,25 +3424,28 @@ function liveParts() {
 
   const names = S.catalog.heroes.length; // rebuild once the hero and item names arrive
   const { map, player, hero } = m;
+  const od = openDotaMatch(map.matchid); // once the match is over
   const expected = expectedStats(hero, map.clock_time), recent = recentRates(m);
   const gameClock = map.clock_time - map.game_time; // add to a game time to get the clock
   parts.push({ name: "score", data: [map.matchid, map.game_state, map.clock_time, map.daytime, map.nightstalker_night, map.radiant_score, map.dire_score, map.win_team, player.team_name], build: () => liveScore(map, player) });
   const main = (part) => parts.push({ ...part, into: "live-main" });
   if (hero.name && hero.level) main({ name: "hero", data: [hero, names, player.gold >= hero.buyback_cost, hero.buyback_cooldown > map.game_time && map.game_time], build: () => liveHero(hero, player, map, gameClock) });
-  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip, expected, recent], build: () => liveTiles(player, map, m, expected, recent) });
-  if ("kills" in player && expected) main({ name: "standard", data: [expected.key, expected.role, names], build: () => liveStandard(hero, expected) });
+  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip], build: () => liveTiles(player, map, m) });
+  if ("gpm" in player) main({ name: "farm", data: [player.last_hits, player.denies, player.gpm, player.xpm, expected, recent, names], build: () => farmPanel(hero, player, expected, recent) });
+  if (hasDamage(od)) main({ name: "scoreboard", data: [map.matchid, names], build: () => scoreboard(od, m.me) });
+  else if (done && !od) main({ name: "scoreboard", data: 0, build: () => h("p", { class: "hint live-wait" }, "Everyone's damage shows up here once OpenDota has the match, usually a few minutes after it ends.") });
   if (m.sounds?.length) main({ name: "sounds", data: [m.sounds, names, m.sounds.map((s) => liveRule(s[2])?.monitor)], build: () => liveSounds(m.sounds) });
   if (m.history.length > 1) main({ name: "chart", data: m.history, build: () => liveChart(m.history) });
   if (m.items.length) main({ name: "items", data: [m.items, names], build: () => liveItems(m.items) });
   const gold = goldSources(player);
   if (gold.length) main({ name: "gold", data: gold, build: () => liveBars("Where your gold came from", gold) });
-  if (Object.keys(player.kill_list || {}).length) main({ name: "kills", data: [player.kill_list, S.statsPlayers.get(map.matchid), names], build: () => liveKills(m) });
+  if (Object.keys(player.kill_list || {}).length) main({ name: "kills", data: [player.kill_list, !!od, names], build: () => liveKills(m) });
   for (let k of STAT_KINDS) {
     const counts = statTotals([m], k.kind);
     if (k.kind === "clip") k = { ...k, title: "Sounds by plays" };
     if (counts.length) main({ name: k.kind, data: [counts, S.statsOpen.has(k.kind), names], build: () => statBars(k, counts, true) });
   }
-  parts.push({ name: "chat", into: "live-side", data: [m.chat, m.me, d.downloading, hero.name, player.name, S.statsPlayers.get(map.matchid), names], build: () => liveChat(m, d.downloading),
+  parts.push({ name: "chat", into: "live-side", data: [m.chat, m.me, d.downloading, hero.name, player.name, !!od, names], build: () => liveChat(m, d.downloading),
     after: (el, old) => {
       // Follow new messages, unless you scrolled up to read
       const list = $(".live-chat-rows", el), was = old && $(".live-chat-rows", old);
@@ -3460,38 +3540,54 @@ function recentRates(m) {
     expectedGpm: expected ? rate(e.gpm, was.gpm) : undefined, expectedXpm: expected ? rate(e.xpm, was.xpm) : undefined };
 }
 
-const againstExpected = (n, expected) => h("span", { class: expected === undefined ? "" : n >= expected ? "live-above" : "live-below" }, n.toLocaleString());
-
 function liveTile(label, value, sub) {
   return h("div", { class: "stat-tile" }, h("div", { class: "stat-tile-label" }, label), h("div", { class: "stat-tile-value" }, value),
     sub ? h("div", { class: "live-tile-sub" }, sub) : null);
 }
 
-function liveStandard(hero, expected) {
-  const other = expected.role === "core" ? "support" : "core";
-  return h("div", { class: "live-standard" },
-    h("span", {}, "Compared with an average ", expected.role, ` ${npcHero(hero.name).name} at this minute: `,
-      h("span", { class: "live-above" }, "level or ahead"), ", ", h("span", { class: "live-below" }, "behind"), "."),
-    h("button", { class: "linkish", onclick: () => {
-      rolePicks[expected.key] = other;
-      try { localStorage.setItem("soundbo.roles", JSON.stringify(rolePicks)); } catch { /* not kept */ }
-      updateLive($("#board .live"));
-    } }, `I'm playing ${other}`));
+const ROLES = [["core", "Core"], ["support", "Support"]];
+
+// Last hits, denies, gold and XP, each beside what an average player of the hero has by now: the bar grows right
+// of the middle line when you're ahead, left when behind. `recent` (last 5 minutes) is only there during a match.
+function farmPanel(hero, p, e, recent) {
+  const row = (label, n, average, sub) => {
+    const off = average === undefined ? null : n - average;
+    return h("div", { class: `farm-row ${sub ? "sub" : ""} ${off === null ? "" : off < 0 ? "behind" : "ahead"}` },
+      h("span", { class: "farm-label" }, label), h("strong", {}, n.toLocaleString()),
+      off === null ? null : [
+        h("span", { class: "farm-meter", "aria-hidden": "true" }, h("span", { style: { width: `${Math.min(1, Math.abs(off) / (average || 1)) * 50}%` } })),
+        h("span", { class: "farm-off" }, off === 0 ? "level" : `${off < 0 ? "−" : "+"}${Math.abs(off).toLocaleString()}`),
+        h("span", { class: "farm-average" }, `avg ${average.toLocaleString()}`)]);
+  };
+  const pick = (role) => {
+    rolePicks[e.key] = role;
+    try { localStorage.setItem("soundbo.roles", JSON.stringify(rolePicks)); } catch { /* not kept */ }
+    const page = $("#board .live");
+    if (page) updateLive(page); else render();
+  };
+  return h("section", { class: "stat-panel farm" },
+    h("div", { class: "stat-panel-head" }, h("h2", {}, "Farm"),
+      e ? h("span", { class: "farm-versus" }, `against an average ${npcHero(hero.name).name}`,
+        h("span", { class: "farm-roles", role: "group", "aria-label": "Your role" }, ROLES.map(([role, name]) =>
+          h("button", { "aria-pressed": String(e.role === role), onclick: () => pick(role) }, name)))) : null),
+    h("div", { class: `farm-rows ${e ? "" : "plain"}` },
+      row("Last hits", p.last_hits ?? 0, e?.lh), row("Denies", p.denies ?? 0, e?.dn),
+      row("Gold / min", p.gpm, e?.gpm), recent ? row("last 5 min", recent.gpm, recent.expectedGpm, true) : null,
+      row("XP / min", p.xpm ?? 0, e?.xpm), recent ? row("last 5 min", recent.xpm, recent.expectedXpm, true) : null));
 }
 
-function liveTiles(p, map, m, e, recent) {
-  const perMinute = (stat, lately) => [e && h("div", {}, `expected ${e[stat].toLocaleString()}`),
-    recent && h("div", {}, "last 5 min ", againstExpected(recent[stat], lately), lately === undefined ? null : `, expected ${lately.toLocaleString()}`)];
+// The share of your team's kills you had a part in
+function killShare(p, map) {
   const teamKills = p.team_name === "dire" ? map.dire_score : map.radiant_score;
-  const involved = teamKills ? Math.min(100, Math.round(((p.kills + p.assists) / teamKills) * 100)) : 0;
+  return teamKills ? Math.min(100, Math.round(((p.kills + p.assists) / teamKills) * 100)) : 0;
+}
+
+function liveTiles(p, map, m) {
   return h("div", { class: "stat-tiles" },
-  statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`),
-  liveTile("LH / DN", [againstExpected(p.last_hits, e?.lh), " / ", againstExpected(p.denies, e?.dn)], e && `expected ${e.lh} / ${e.dn}`),
-  liveTile("Gold per minute", againstExpected(p.gpm, e?.gpm), perMinute("gpm", recent?.expectedGpm)),
-  liveTile("XP per minute", againstExpected(p.xpm, e?.xpm), perMinute("xpm", recent?.expectedXpm)),
-  liveTile("Gold", (p.gold ?? 0).toLocaleString(), p.gold_reliable != null && `${p.gold_reliable.toLocaleString()} reliable, ${(p.gold_unreliable ?? 0).toLocaleString()} unreliable`),
-  statTile("Kill streak", p.kill_streak ?? 0), statTile("Kill participation", `${involved}%`),
-  STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
+    statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`),
+    liveTile("Gold", (p.gold ?? 0).toLocaleString(), p.gold_reliable != null && `${p.gold_reliable.toLocaleString()} reliable`),
+    statTile("Kill participation", `${killShare(p, map)}%`), statTile("Kill streak", p.kill_streak ?? 0),
+    STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
 }
 
 function liveRule(id) {
@@ -3587,7 +3683,7 @@ function liveChart(history) {
     plot);
 }
 
-function liveItems(items) {
+function liveItems(items, title = "Carrying") {
   const tile = (i) => {
     const l = statLabel("item", i.name);
     return h("div", { class: `live-item ${i.cooldown ? "cooling" : ""}`, "data-tip": i.cooldown ? `${l.name}: ready in ${i.cooldown} s` : l.name },
@@ -3596,7 +3692,7 @@ function liveItems(items) {
   const backpack = (i) => ["slot6", "slot7", "slot8"].includes(i.slot);
   const packed = items.filter(backpack);
   return h("section", { class: "stat-panel" },
-    h("div", { class: "stat-panel-head" }, h("h2", {}, "Carrying")),
+    h("div", { class: "stat-panel-head" }, h("h2", {}, title)),
     h("div", { class: "live-items" }, items.filter((i) => !backpack(i)).map(tile),
       packed.length ? [h("span", { class: "hint" }, "Backpack"), ...packed.map(tile)] : null));
 }
@@ -3626,7 +3722,7 @@ function liveChat(m, downloading) {
   return h("section", { class: "stat-panel live-chat" },
     h("div", { class: "stat-panel-head" }, h("h2", {}, "Chat"), h("span", { class: "count" }, m.chat.length)),
     downloading.length ? h("p", { class: "hint" }, `Getting ${downloading.map(languageName).join(" and ")} translation ready (about 150 MB, once).`) : null,
-    m.chat.length && liveFinished(m) && !S.statsPlayers.get(m.map.matchid)
+    m.chat.length && liveFinished(m) && !openDotaMatch(m.map.matchid)
       ? h("p", { class: "hint" }, "Getting everyone's names and heroes from OpenDota. It can take a few minutes.") : null,
     m.chat.length ? h("div", { class: "live-chat-rows", tabindex: "0", "aria-label": "Chat" }, groups.map(row))
       : h("p", { class: "hint" }, "Nobody has said anything yet. Russian, Spanish, Tagalog and Chinese messages are translated to English."));

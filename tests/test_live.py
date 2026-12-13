@@ -80,3 +80,15 @@ def test_translation_joins_its_message():
     live.on_chat_translated(_event(ChatTranslated(said, "ru", "hello everyone")))
     assert live.view()["match"]["chat"] == [line | {"language": "ru", "translation": "hello everyone"}]
     assert live.view()["downloading"] == ["es"]
+
+
+def test_your_end_result_is_handed_over_once_at_post_game():
+    ended = []
+    live = LiveMatch(on_ended=ended.append)
+    live.update(_payload(60))
+    assert ended == []
+    live.update(_payload(1800, state="POST_GAME", last_hits=200))
+    live.update(_payload(1800, state="POST_GAME", last_hits=200))
+    (details,) = ended
+    assert details.matchid == "42" and details.data["player"]["last_hits"] == 200 and details.data["me"] == 7
+    assert details.data["history"] == [(60, 400, 500)]
