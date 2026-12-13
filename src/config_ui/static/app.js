@@ -3347,12 +3347,12 @@ function liveParts() {
 
   const names = S.catalog.heroes.length; // rebuild once the hero and item names arrive
   const { map, player, hero } = m;
-  const expected = expectedStats(hero, map.clock_time);
+  const expected = expectedStats(hero, map.clock_time), recent = recentRates(m);
   const gameClock = map.clock_time - map.game_time; // add to a game time to get the clock
   parts.push({ name: "score", data: [map.matchid, map.game_state, map.clock_time, map.daytime, map.nightstalker_night, map.radiant_score, map.dire_score, map.win_team, player.team_name], build: () => liveScore(map, player) });
   const main = (part) => parts.push({ ...part, into: "live-main" });
   if (hero.name && hero.level) main({ name: "hero", data: [hero, names, player.gold >= hero.buyback_cost, hero.buyback_cooldown > map.game_time && map.game_time], build: () => liveHero(hero, player, map, gameClock) });
-  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip, expected], build: () => liveTiles(player, map, m, expected) });
+  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip, expected, recent], build: () => liveTiles(player, map, m, expected, recent) });
   if ("kills" in player && expected) main({ name: "standard", data: [expected.key, expected.role, names], build: () => liveStandard(hero, expected) });
   if (m.sounds?.length) main({ name: "sounds", data: [m.sounds, names, m.sounds.map((s) => liveRule(s[2])?.monitor)], build: () => liveSounds(m.sounds) });
   if (m.history.length > 1) main({ name: "chart", data: m.history, build: () => liveChart(m.history) });
@@ -3446,6 +3446,20 @@ function expectedStats(hero, clockTime) {
   return { key, role, lh: value("lh"), dn: value("dn"), gpm: value("gpm"), xpm: value("xpm") };
 }
 
+// Gold and XP per minute over the last 5 minutes. The game only sends the average over the match, which times
+// the clock is everything earned so far. Null until there are 5 minutes to look at.
+const RECENT = 300; // seconds
+function recentRates(m) {
+  const now = m.map.clock_time, before = m.history.findLast((p) => p[0] <= now - RECENT);
+  if (!before) return null;
+  const [then, gpm, xpm] = before;
+  const rate = (avgNow, avgThen) => Math.max(0, Math.round((avgNow * now - avgThen * then) / (now - then)));
+  const e = expectedStats(m.hero, now), was = expectedStats(m.hero, then);
+  const expected = e && was;
+  return { gpm: rate(m.player.gpm, gpm), xpm: rate(m.player.xpm, xpm),
+    expectedGpm: expected ? rate(e.gpm, was.gpm) : undefined, expectedXpm: expected ? rate(e.xpm, was.xpm) : undefined };
+}
+
 const againstExpected = (n, expected) => h("span", { class: expected === undefined ? "" : n >= expected ? "live-above" : "live-below" }, n.toLocaleString());
 
 function liveTile(label, value, sub) {
@@ -3465,14 +3479,16 @@ function liveStandard(hero, expected) {
     } }, `I'm playing ${other}`));
 }
 
-function liveTiles(p, map, m, e) {
+function liveTiles(p, map, m, e, recent) {
+  const perMinute = (stat, lately) => [e && h("div", {}, `expected ${e[stat].toLocaleString()}`),
+    recent && h("div", {}, "last 5 min ", againstExpected(recent[stat], lately), lately === undefined ? null : `, expected ${lately.toLocaleString()}`)];
   const teamKills = p.team_name === "dire" ? map.dire_score : map.radiant_score;
   const involved = teamKills ? Math.min(100, Math.round(((p.kills + p.assists) / teamKills) * 100)) : 0;
   return h("div", { class: "stat-tiles" },
   statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`),
   liveTile("LH / DN", [againstExpected(p.last_hits, e?.lh), " / ", againstExpected(p.denies, e?.dn)], e && `expected ${e.lh} / ${e.dn}`),
-  liveTile("Gold per minute", againstExpected(p.gpm, e?.gpm), e && `expected ${e.gpm.toLocaleString()}`),
-  liveTile("XP per minute", againstExpected(p.xpm, e?.xpm), e && `expected ${e.xpm.toLocaleString()}`),
+  liveTile("Gold per minute", againstExpected(p.gpm, e?.gpm), perMinute("gpm", recent?.expectedGpm)),
+  liveTile("XP per minute", againstExpected(p.xpm, e?.xpm), perMinute("xpm", recent?.expectedXpm)),
   liveTile("Gold", (p.gold ?? 0).toLocaleString(), p.gold_reliable != null && `${p.gold_reliable.toLocaleString()} reliable, ${(p.gold_unreliable ?? 0).toLocaleString()} unreliable`),
   statTile("Kill streak", p.kill_streak ?? 0), statTile("Kill participation", `${involved}%`),
   STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
