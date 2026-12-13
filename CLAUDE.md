@@ -51,6 +51,8 @@ Use stats: `UsesMonitor` (`src/rules/uses_monitor.py`) is a built-in monitor (`M
 
 Live tab: `LiveMatch` (`src/live.py`) keeps the match going on now in memory: the `ingest` task passes it every payload after `GameState`, and spell, item and clip counts, chat and translations come from the bus. `GET /api/live` returns it, without account details. Unlike the stats it includes demo mode, and the last match stays up until another starts. It keeps a GPM and XPM point every 15 in-game seconds for the chart. The editor (`renderLive` in `app.js`) asks once a second, only while the tab is open and visible, and `updateLive` replaces only the parts whose data changed, so the chat's scroll position and chart hover survive. GSI only describes your own hero (Dota writes no local file listing the others either), so during a match others in the chat are shown by Dota's player colour. Once it ends, `lookUpLivePlayers` asks OpenDota (through `/api/stats/<id>/players`) every 20 s, for up to 15 minutes, for everyone's name and hero; `chatWho` draws them here and in the Stats chat. A finished match also gets a "See match stats" button to its Stats page. `buyback_cooldown` is the game time buyback is ready again. `sounds` is the last 50 clips played with the rule that set each off. The editor opens on this tab during a match, and switches to it once per match when its window regains focus, unless something is selected, unsaved or open (`isNewMatch` / `showNewMatch`); demo mode doesn't trigger it.
 
+Expected stats on the Live tab: last hits, denies, GPM and XPM are green when level with or above an average player of that hero at that minute, red when below (`expectedStats` in `app.js`, from 2:00 on). The numbers are in `static/benchmarks.json`, made by `tools/build_benchmarks.py` (about 4 minutes; run it again after a big patch or for a new hero, which shows no colours until then). It takes the level from OpenDota's per-hero benchmarks of recent matches and only the shape of the minute-by-minute curve from pro matches. Each hero has a core and a support standard, and starts on its usual one; the player's choice is kept in `localStorage` (`soundbo.roles`). Turbo has no standard of its own, so its gold and XP look high.
+
 Requires `lighting_config_{vendor}.json` (e.g. `lighting_config_tapo.json`, auto-created on first run) and an optional `rules.json` in the project root.
 
 ## Project Structure
@@ -111,6 +113,7 @@ src/
 tests/                         # pytest
 tools/replay.py                # replay / step through recordings
 tools/frames.py                # print how one ability/item/hero block changes across a recording
+tools/build_benchmarks.py      # makes static/benchmarks.json: expected last hits, denies, GPM and XPM per hero and minute
 tools/check_buff_icons.py      # check every permanent_buffs.json icon loads from Valve's CDN (no fallback in the editor)
 ```
 

@@ -176,6 +176,7 @@ async function loadAll() {
   if (S.tab === "rules" && isNewMatch(now)) { live.data = now; S.tab = "live"; }
   render();
   if (S.tab === "live") pollLive();
+  api("/ui/static/benchmarks.json").then((b) => { live.benchmarks = b; }).catch(() => { /* shown without expected numbers */ });
   loadPacks().then(render);
   loadSharing().then(render);
   // The catalog may need a first-time download, so don't block on it.
@@ -2684,7 +2685,7 @@ const opendotaPlayer = (p) => ({ hero: p && S.catalog.heroes.find((x) => x.id ==
 function chatWho(pid, { hero, name }) {
   const team = pid < 5 ? "radiant" : "dire";
   const [colour, hex] = PLAYER_COLOURS[pid] || [`Player ${pid}`, null];
-  return h("span", { class: `stat-chat-who ${team}`, title: `${hero?.name || colour} (${team === "radiant" ? "Radiant" : "Dire"})` },
+  return h("span", { class: `stat-chat-who ${team}`, title: `${hero?.name || colour} (${team === "radiant" ? "Radiant" : "Dire"})${hero ? "" : ". Dota doesn't share names and heroes during a match."}` },
     hero ? h("img", { class: "stat-ico", src: heroImg(hero.key), alt: "", loading: "lazy" })
       : h("span", { class: "stat-ico glyph", style: hex ? { color: hex } : {} }, "●"),
     h("span", { class: "t" }, name || hero?.name || colour));
@@ -2743,7 +2744,7 @@ function renderStats() {
 // its own data changes, so hovering, selecting text and scrolling the chat aren't disturbed.
 
 const LIVE_EVERY = 1000; // ms
-const live = { data: null, error: null, timer: null, parts: new Map(), shown: null }; // shown: the last match id this tab was opened for
+const live = { data: null, error: null, timer: null, parts: new Map(), shown: null, benchmarks: null }; // shown: the last match id this tab was opened for
 
 // Dota's player colours by player id: how players know each other before names and heroes
 const PLAYER_COLOURS = [["Blue", "#3375ff"], ["Teal", "#66ffbf"], ["Purple", "#bf00bf"], ["Yellow", "#f3f00b"], ["Orange", "#ff6b00"],
@@ -2876,11 +2877,13 @@ function liveParts() {
 
   const names = S.catalog.heroes.length; // rebuild once the hero and item names arrive
   const { map, player, hero } = m;
+  const expected = expectedStats(hero, map.clock_time);
   const gameClock = map.clock_time - map.game_time; // add to a game time to get the clock
   parts.push({ name: "score", data: [map.matchid, map.game_state, map.clock_time, map.daytime, map.nightstalker_night, map.radiant_score, map.dire_score, map.win_team, player.team_name], build: () => liveScore(map, player) });
   const main = (part) => parts.push({ ...part, into: "live-main" });
   if (hero.name && hero.level) main({ name: "hero", data: [hero, names, player.gold >= hero.buyback_cost, hero.buyback_cooldown > map.game_time && map.game_time], build: () => liveHero(hero, player, map, gameClock) });
-  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip], build: () => liveTiles(player, map, m) });
+  if ("kills" in player) main({ name: "tiles", data: [player, map.radiant_score, map.dire_score, m.ability, m.item, m.clip, expected], build: () => liveTiles(player, map, m, expected) });
+  if ("kills" in player && expected) main({ name: "standard", data: [expected.key, expected.role, names], build: () => liveStandard(hero, expected) });
   if (m.sounds?.length) main({ name: "sounds", data: [m.sounds, names, m.sounds.map((s) => liveRule(s[2])?.monitor)], build: () => liveSounds(m.sounds) });
   if (m.history.length > 1) main({ name: "chart", data: m.history, build: () => liveChart(m.history) });
   if (m.items.length) main({ name: "items", data: [m.items, names], build: () => liveItems(m.items) });
@@ -2954,13 +2957,52 @@ function liveHero(hero, player, map, gameClock) {
     hero.buyback_cost != null ? h("div", { class: `live-buyback ${wait <= 0 && short <= 0 ? "ready" : ""}` }, buyback) : null);
 }
 
-function liveTiles(p, map, m) {
+// What to expect from a hero at this minute (benchmarks.json, made by tools/build_benchmarks.py): cores and
+// supports have their own standard. Starts as the hero's usual role; your choice is kept in this browser.
+const EXPECT_FROM = 120; // seconds: before that the numbers say nothing
+const rolePicks = (() => { try { return JSON.parse(localStorage.getItem("soundbo.roles")) || {}; } catch { return {}; } })();
+
+function expectedStats(hero, clockTime) {
+  const key = hero.name?.replace("npc_dota_hero_", "");
+  const entry = live.benchmarks?.heroes[key];
+  if (!entry || !(clockTime >= EXPECT_FROM)) return null;
+  const role = rolePicks[key] || entry.role;
+  const { minutes } = live.benchmarks;
+  const at = Math.min(clockTime / 60, minutes.at(-1));
+  const i = Math.max(1, minutes.findIndex((x) => x >= at));
+  const part = (at - minutes[i - 1]) / (minutes[i] - minutes[i - 1]);
+  const value = (stat) => Math.round(entry[role][stat][i - 1] + part * (entry[role][stat][i] - entry[role][stat][i - 1]));
+  return { key, role, lh: value("lh"), dn: value("dn"), gpm: value("gpm"), xpm: value("xpm") };
+}
+
+const againstExpected = (n, expected) => h("span", { class: expected === undefined ? "" : n >= expected ? "live-above" : "live-below" }, n.toLocaleString());
+
+function liveTile(label, value, sub) {
+  return h("div", { class: "stat-tile" }, h("div", { class: "stat-tile-label" }, label), h("div", { class: "stat-tile-value" }, value),
+    sub ? h("div", { class: "live-tile-sub" }, sub) : null);
+}
+
+function liveStandard(hero, expected) {
+  const other = expected.role === "core" ? "support" : "core";
+  return h("div", { class: "live-standard" },
+    h("span", {}, "Compared with an average ", expected.role, ` ${npcHero(hero.name).name} at this minute: `,
+      h("span", { class: "live-above" }, "level or ahead"), ", ", h("span", { class: "live-below" }, "behind"), "."),
+    h("button", { class: "linkish", onclick: () => {
+      rolePicks[expected.key] = other;
+      try { localStorage.setItem("soundbo.roles", JSON.stringify(rolePicks)); } catch { /* not kept */ }
+      updateLive($("#board .live"));
+    } }, `I'm playing ${other}`));
+}
+
+function liveTiles(p, map, m, e) {
   const teamKills = p.team_name === "dire" ? map.dire_score : map.radiant_score;
   const involved = teamKills ? Math.min(100, Math.round(((p.kills + p.assists) / teamKills) * 100)) : 0;
   return h("div", { class: "stat-tiles" },
   statTile("K / D / A", `${p.kills} / ${p.deaths} / ${p.assists}`),
-  statTile("LH / DN", `${p.last_hits} / ${p.denies}`),
-  statTile("Gold", p.gold), statTile("Gold per minute", p.gpm), statTile("XP per minute", p.xpm),
+  liveTile("LH / DN", [againstExpected(p.last_hits, e?.lh), " / ", againstExpected(p.denies, e?.dn)], e && `expected ${e.lh} / ${e.dn}`),
+  liveTile("Gold per minute", againstExpected(p.gpm, e?.gpm), e && `expected ${e.gpm.toLocaleString()}`),
+  liveTile("XP per minute", againstExpected(p.xpm, e?.xpm), e && `expected ${e.xpm.toLocaleString()}`),
+  statTile("Gold", p.gold),
   statTile("Kill streak", p.kill_streak ?? 0), statTile("Kill participation", `${involved}%`),
   STAT_KINDS.map((k) => statTile(k.total, sumCounts(m[k.kind]))));
 }
@@ -3070,22 +3112,29 @@ const chatText = (c) => h("span", { class: "stat-chat-msg" }, c.message,
   c.translation ? h("span", { class: "chat-translation" }, h("span", { class: "chat-language" }, `${languageName(c.language)}:`), ` ${c.translation}`) : null);
 
 function liveChat(m, downloading) {
-  const row = (c) => {
+  // Messages sent one after the other share one name
+  const groups = [];
+  for (const c of m.chat) {
+    const last = groups.at(-1)?.at(-1);
+    const follows = last && last.player_id === c.player_id && last.channel === c.channel && c.clock_time - last.clock_time <= 60;
+    if (follows) groups.at(-1).push(c); else groups.push([c]);
+  }
+  const row = (group) => {
+    const c = group[0];
     return h("div", { class: "live-chat-row" },
       h("div", { class: "live-chat-meta" },
         chatWho(c.player_id, livePlayer(m, c.player_id)),
         c.player_id === m.me ? h("span", {}, "(you)") : null,
         h("span", {}, CHAT_CHANNELS[c.channel] || `Channel ${c.channel}`),
         h("span", { class: "live-chat-time" }, c.clock_time === null ? "" : clock(c.clock_time))),
-      chatText(c));
+      group.map(chatText));
   };
   return h("section", { class: "stat-panel live-chat" },
     h("div", { class: "stat-panel-head" }, h("h2", {}, "Chat"), h("span", { class: "count" }, m.chat.length)),
     downloading.length ? h("p", { class: "hint" }, `Getting ${downloading.map(languageName).join(" and ")} translation ready (about 150 MB, once).`) : null,
-    m.chat.length && !S.statsPlayers.get(m.map.matchid) && m.map.matchid !== "0"
-      ? h("p", { class: "hint" }, liveFinished(m) ? "Getting everyone's names and heroes from OpenDota. It can take a few minutes."
-        : "Players show by colour until the match ends. Dota doesn't share their names or heroes before that.") : null,
-    m.chat.length ? h("div", { class: "live-chat-rows", tabindex: "0", "aria-label": "Chat" }, m.chat.map(row))
+    m.chat.length && liveFinished(m) && !S.statsPlayers.get(m.map.matchid)
+      ? h("p", { class: "hint" }, "Getting everyone's names and heroes from OpenDota. It can take a few minutes.") : null,
+    m.chat.length ? h("div", { class: "live-chat-rows", tabindex: "0", "aria-label": "Chat" }, groups.map(row))
       : h("p", { class: "hint" }, "Nobody has said anything yet. Russian, Spanish, Tagalog and Chinese messages are translated to English."));
 }
 
