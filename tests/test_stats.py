@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.rules.bus import Event, EventBus, EventType
+from src.rules.bus import Event, EventBus
 from src.rules.compiler import compile_rules
 from src.rules.monitor_base import StateSnapshot
 from src.rules.uses_monitor import ABILITY, ITEM, USES_KEY
@@ -61,7 +61,7 @@ NOV_4_2026 = 1793779181  # provider.timestamp in recordings/gsi_2026_11_04_match
 
 
 def _game_ended(matchid, timestamp=NOV_4_2026):
-    return Event("event:game_ended", EventType.STARTED, None, None, GameEnded(matchid, timestamp))
+    return Event("event:game_ended", None, None, GameEnded(matchid, timestamp))
 
 
 def _finished(stats, matchid="42"):
@@ -174,7 +174,7 @@ def test_game_ended_ends_the_match_being_counted(caplog):
 
 
 def _clip(file, match_id="42"):
-    return Event("stats:clip_played", EventType.STARTED, None, None, ClipPlayed(file, "rule"), match_id=match_id)
+    return Event("stats:clip_played", None, None, ClipPlayed(file, "rule"), match_id=match_id)
 
 
 def test_played_clips_are_counted_with_the_match_they_played_in():
@@ -256,7 +256,7 @@ OFFSET = 600  # chat game_time (from match load) minus the game clock, in these 
 
 def _say(text, game_time, match_id="42", clock=None, player=3, channel=ChatChannel.ALL):
     """A chat event; `clock` is the bus's clock stamp (None in hero selection)."""
-    return Event("event:chat_message", EventType.STARTED, None if clock is None else clock + OFFSET, clock,
+    return Event("event:chat_message", None if clock is None else clock + OFFSET, clock,
                  ChatMessage(game_time, player, channel, text), match_id=match_id)
 
 

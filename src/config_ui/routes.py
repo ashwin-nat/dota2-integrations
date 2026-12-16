@@ -28,8 +28,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 # Called with the validated config after it has been written to disk.
-# Returns True when a change needs an app restart to take effect.
-ReloadFn = Callable[[RulesConfig], bool]
+ReloadFn = Callable[[RulesConfig], None]
 
 
 def setup_config_ui(
@@ -69,10 +68,10 @@ def setup_config_ui(
             # rules.json on disk is broken and about to be replaced: there is nothing to compare with
             logger.warning(f"Could not tell which rules changed: {e}")
         rules_path.write_text(json.dumps(config.model_dump(mode="json"), indent=4))
-        restart_required = reload(config)
+        reload(config)
         sharing.publish_safely()
         logger.info(f"Rules updated from editor: {len(config.rules)} rules")
-        return web.json_response({"ok": True, "restart_required": restart_required})
+        return web.json_response({"ok": True})
 
     @routes.get("/api/media")
     async def list_media(_: web.Request) -> web.Response:

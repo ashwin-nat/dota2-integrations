@@ -164,7 +164,7 @@ def setup_soundboard(
     app: web.Application,
     sound: SoundManager,
     rules_path: Path,
-    reload: Callable[[RulesConfig], bool],
+    reload: Callable[[RulesConfig], None],
 ) -> None:
     """Mount the soundboard API. Clips are MP3s in media/ named after the clip, so rules can use them too."""
     routes = web.RouteTableDef()

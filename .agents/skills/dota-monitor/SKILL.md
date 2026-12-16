@@ -1,6 +1,6 @@
 ---
 name: dota-monitor
-description: Add a new monitor type or a new event to an existing monitor in the Soundbo app (a new trigger such as "when my ability's charge is spent", "when I level up", "when gold passes N"), decide whether generic bases are enough or special handling is needed (like Midas, Blink, BKB), add a new ability or item shape to the state parser when the GSI data needs it, and write the tests. Use when the user asks to add, define or support a new trigger/monitor/event, or a hero whose ability doesn't fire. Not for writing rules in rules.json (use dota-rules) or for recording and stepping through games (use dota-replay).
+description: Add a new monitor type or a new event to an existing monitor in the Soundbo app (a new trigger such as "when my ability's charge is spent", "when I level up", "when gold passes N"), decide whether generic bases are enough or special handling is needed (like Midas, Blink, wards), add a new ability or item shape to the state parser when the GSI data needs it, and write the tests. Use when the user asks to add, define or support a new trigger/monitor/event, or a hero whose ability doesn't fire. Not for writing rules in rules.json (use dota-rules) or for recording and stepping through games (use dota-replay).
 ---
 
 # Adding a monitor
@@ -14,7 +14,7 @@ The user's only required input is **a recording of the relevant item, ability, h
 From the request and the recording, infer these, and list them as assumptions for the user to confirm or correct:
 
 - What the player experiences, in one sentence: "play a sound when X".
-- Whether it is a **moment** (fires once, e.g. a cast) or a **state** (active for a while, e.g. "while Midas has 2 charges"). This decides whether lights set by the rule are held or dropped, because a monitor's event stays active until `_end()`.
+- The exact moment it fires: which change between two updates counts (e.g. "Midas goes to 2 charges", "the cooldown rises"). Every trigger is a moment; nothing happens when a state ends.
 - Which part of the game data it reads: items, abilities, hero, player, map. `StateSnapshot` carries exactly these (`items`, `prev_items`, `abilities`, `hero`, `player`, `map`).
 - What happens when joining a game mid-way (first frame already in the state): fire, or only record. Default to what the nearest existing monitor does.
 
@@ -39,7 +39,6 @@ Go down this list and stop at the first that fits.
 2. **Add an event to an existing type.** Add the literal to its config's `event`, a class that declares it (`for_type = MonitorType.ITEM`, `for_event = "X"` in the class body; the config's `_create` finds it through `monitor_class`), and a label in `app.js`.
 3. **Specialise one target of a type** when most targets behave one way and a single item or ability differs. Subclass the generic monitor, override only the differing hook, and set `for_target` to a tuple of the item or ability names (type and event are inherited; other events of that target fall back to the generic classes):
    - Blink: `BlinkCooldownStartedMonitor` overrides `_started` to ignore the 3 s damage-cancel cooldown. It also has its own `blink` type as a shortcut for `item` on `item_blink`.
-   - BKB: `BkbCooldownStartedMonitor` ends after the buff window because GSI has no buff data. Sets `for_target = ("item_black_king_bar",)`, so the rule is still a plain `item` rule.
    - Wards: `WardCooldownStartedMonitor`, `for_target = ("item_ward_observer", "item_ward_sentry", "item_ward_dispenser")`. Their `max_cooldown` sticks at 1 after a use, so the generic `cooldown == max_cooldown - 1` check matched every frame; a use is a plain cooldown rise.
    - Midas: its own `midas` type because its events are about charges, not cooldowns, and the target is fixed (`item_hand_of_midas`).
    Prefer specialising by name inside an existing type (`for_target`) over a new `MonitorType`; a new type only earns its place when the events themselves are different or the target is fixed and the editor needs a dedicated entry.
@@ -49,18 +48,16 @@ Go down this list and stop at the first that fits.
 
 | Base | Use when | You write |
 |---|---|---|
-| `Monitor` | One-shot, stateless-ish: emits on a transition and never retracts (`MapMonitor`, `OnceMonitor`) | `evaluate`, `clear`; call `self._bus.emit(self._event_key)` |
-| `StatefulMonitor` | Something begins and later ends, no named target (`HeroMonitor`) | `evaluate`, `clear` (call `super().clear()`); `_fire()` / `_end()` |
-| `TargetedStatefulMonitor` | Watches one named item or ability (`self._target`) | same; `self._target` comes from `rule.monitor.target`, so `__init__(rule, bus)` |
+| `MonitorBase` | No named target (`MapMonitor`, `OnceMonitor`, `HeroBoolMonitor`) | `evaluate`, calling `self._fire()` when the trigger happens; `on_clear` if it keeps per-match state (`clear` is final and calls it; don't call `super()` outside `__init__`) |
+| `TargetedMonitor` | Watches one named item or ability (`self._target`) | same; `self._target` comes from `rule.monitor.target`, so `__init__(rule, bus)` |
 
 Rules for all of them:
 
-- Return early when the snapshot part you need is `None`, and **do not end an active state in that case**. The "missing snapshot part" test enforces this.
-- `_fire()` sets the monitor active and emits; `_end()` is a no-op unless active, so call it freely on every evaluation.
+- Return early when the snapshot part you need is `None`, without forgetting the previous values: the next update is compared across the gap. The "missing snapshot part" test enforces that nothing fires.
+- Fire on a change you track yourself (previous cooldown, previous count, seen flag), so the trigger fires once and not on every update while the state lasts.
 - The compiler calls `run(snap)`, which wraps `evaluate` and marks events from a monitor's first update `initial` (sounds skip them). Tests that call `evaluate` directly bypass that; use `run` to test it (see `tests/test_initial_events.py`).
-- Keep per-match memory (previous values, seen flags, slot ids) in `__init__` and reset every bit of it in `clear()`. A forgotten field leaks one match into the next.
+- Keep per-match memory (previous values, seen flags, slot ids) in `__init__` and reset every bit of it in `on_clear()`. A forgotten field leaks one match into the next.
 - Only set `runs_before_horn = True` if the monitor reads nothing but the map clock (periodic and once). Pre-game frames carry no hero, items or abilities.
-- `takes_light_priority = False` only if the monitor sets the baseline colour (map). Everything else requires a light priority.
 - One monitor instance per rule. Never share state between rules or key anything by target alone.
 
 ## 3. State parsing: do the data shapes already exist?
@@ -107,22 +104,21 @@ Check the editor in a browser (`uv run python -m src.main --no-browser`, open `/
 
 ## 5. Tests
 
-Tests go in `tests/test_compiler_and_monitors.py` (monitors) and `tests/test_game_state.py` / the relevant state test (parsers), run with `uv run pytest`. Follow the helpers already there: `_setup(rules)` returns `(compiled, bus, arbiter, executors)`, `_light(priority)` is the harmless action to use, `_ability_starts(targets, frames)` counts firings per ability, `_ability_snap` / `_slots_snap` build frames.
+Tests go in `tests/test_compiler_and_monitors.py` (monitors) and `tests/test_game_state.py` / the relevant state test (parsers), run with `uv run pytest`. Follow the helpers already there: `_setup(rules)` returns `(compiled, bus, probe, executors)`, where `probe.count` / `probe.keys` are what the rules published (`tests/helpers.py`); `sound()` is the action to use, `_ability_starts(targets, frames)` counts firings per ability, `_ability_snap` / `_slots_snap` build frames.
 
 A new monitor needs, at minimum:
 
-1. **Fires on the trigger, exactly once.** Build a short frame sequence and assert the exact count of STARTED events (published on the bus), not just "at least one".
+1. **Fires on the trigger, exactly once.** Build a short frame sequence and assert the exact count of events published on the bus (`probe.count`), not just "at least one".
 2. **Does not fire when it shouldn't.** The nearby cases that look similar: the previous state repeating, the first frame, a different target, a different slot.
-3. **Ends its state** (for a stateful monitor) and retracts, if the design says it ends: assert the light is cleared via the arbiter calls.
-4. **`clear()` resets everything.** Feed frames, `compiled.clear_all()`, then repeat the first frame and check no stale previous-value effect (see `test_clear_all_resets_monitors`).
-5. **Add it to `test_every_monitor_does_nothing_when_its_snapshot_part_is_missing`.** Add a rule for the new monitor to that list; the test compiles every type and checks nothing fires or ends on a snapshot with all parts `None`.
-6. **Config round-trip.** The rule validates through `RulesConfig` (the `AnyMonitor` discriminator picks it) and bad values are rejected. Add to `tests/test_config.py` if there are fields with constraints.
-7. **Sharing** has no server-side key to test; `sameMonitor` is in `app.js`, so check it in the editor (a friend's rule on the same trigger is hidden under "Only differences", one on a different field is not).
+3. **`clear()` resets everything.** Feed frames, `compiled.clear_all()`, then repeat the first frame and check no stale previous-value effect (see `test_clear_all_resets_monitors`).
+4. **Add it to `test_every_monitor_does_nothing_when_its_snapshot_part_is_missing`.** Add a rule for the new monitor to that list; the test compiles every type and checks nothing fires on a snapshot with all parts `None`.
+5. **Config round-trip.** The rule validates through `RulesConfig` (the `AnyMonitor` discriminator picks it) and bad values are rejected. Add to `tests/test_config.py` if there are fields with constraints.
+6. **Sharing** has no server-side key to test; `sameMonitor` is in `app.js`, so check it in the editor (a friend's rule on the same trigger is hidden under "Only differences", one on a different field is not).
 8. **Parser test** for a new ability, item or other shape: raw dict in, expected typed object out, including that existing shapes still parse to their old types.
 
 When the work started from a real recording, add a **regression test from that data**: copy the few relevant frames inline (as tuples or small dicts, the way the Invoker, Kez and Largo tests do), never reference a file in `recordings/` because that folder is gitignored and absent in CI. Name the test after the hero or situation, and put a comment saying what the real game did.
 
-Finally, replay the recording through the running app (`dota-replay` skill, volume 0, a harmless light action since rules with no enabled actions are skipped) and confirm the fired events match what the user expected in game, then run the whole suite.
+Finally, replay the recording through the running app (`dota-replay` skill, a sound action at `sound.volume` 0, since rules with no enabled actions are skipped) and confirm the fired events match what the user expected in game, then run the whole suite.
 
 ## 6. Hand-off
 

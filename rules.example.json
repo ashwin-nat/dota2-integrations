@@ -9,6 +9,5 @@
         {"id": "hero_killed", "monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": []},
         {"id": "hero_respawned", "monitor": {"type": "hero", "event": "HERO_RESPAWNED"}, "actions": []}
     ],
-    "sound": {"volume": 100},
-    "lighting": {"enabled": false, "vendor": "log"}
+    "sound": {"volume": 100}
 }

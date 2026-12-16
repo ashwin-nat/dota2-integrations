@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, final
 
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
@@ -31,8 +31,11 @@ class StateSnapshot:
     map: MapState | None
 
 
-class Monitor(ABC):
-    """Watches the game snapshot and publishes events on the bus."""
+class MonitorBase(ABC):
+    """Watches the game snapshot and publishes an event on the bus when its trigger happens.
+
+    Every event is a moment: a sound plays once. Nothing is sent when a state ends.
+    """
 
     type: MonitorType  # set by MonitorConfig.build; used for logs and the startup counts
     # Also evaluated during pre-game (clock -1:30 to the horn). Only monitors that read just the map clock.
@@ -62,47 +65,30 @@ class Monitor(ABC):
 
     @abstractmethod
     def evaluate(self, snap: StateSnapshot) -> None:
-        """Look at one update and emit (or retract) events."""
+        """Look at one update and emit an event if the trigger happened."""
 
-    @abstractmethod
+    @final
     def clear(self) -> None:
-        """Reset per-match state (called on a match change)."""
+        """Reset per-match state (called on a match change). Override `on_clear`, not this."""
+        self.on_clear()
 
-
-class StatefulMonitor(Monitor):
-    """Base for monitors that signal a state that begins and later ends.
-
-    ``_fire`` emits the event when the state begins (actions run, light
-    requests are set). ``_end`` retracts the event's light requests when the
-    state ends; it is a no-op unless the monitor is currently active, so it is
-    safe to call on every evaluation. ``clear`` resets per-match state.
-    """
-
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._active = False
+    def on_clear(self) -> None:
+        """Reset the monitor's own per-match state; override it if the monitor keeps any. No-op by default."""
+        return
 
     def _fire(self) -> None:
-        self._active = True
+        """Publish this rule's event: its actions run."""
         self._bus.emit(self._event_key)
 
-    def _end(self) -> None:
-        if self._active:
-            self._active = False
-            self._bus.retract(self._event_key)
 
-    def clear(self) -> None:
-        self._active = False
-
-
-class TargetedStatefulMonitor(StatefulMonitor):
-    """A stateful monitor that watches one named target (an item or ability name).
+class TargetedMonitor(MonitorBase):
+    """A monitor that watches one named target (an item or ability name).
 
     The target comes from the rule's monitor config (`target`). Its configs have several
     events, so every subclass says which one it handles, and the config finds it with
     `monitor_class`:
 
-        class CooldownReadyMonitor(TargetedStatefulMonitor):
+        class CooldownReadyMonitor(TargetedMonitor):
             for_type = MonitorType.ITEM
             for_event = "COOLDOWN_READY"
 
@@ -134,7 +120,7 @@ class TargetedStatefulMonitor(StatefulMonitor):
         assert cls.for_type is not None, f"{cls.__name__} must set for_type"
         assert cls.for_event is not None, f"{cls.__name__} must set for_event"
         for base in cls.__bases__:
-            if issubclass(base, TargetedStatefulMonitor):
+            if issubclass(base, TargetedMonitor):
                 assert (base.for_type, base.for_event, base.for_target) != (
                     cls.for_type, cls.for_event, cls.for_target
                 ), f"{cls.__name__} sets the same for_type, for_event and for_target as {base.__name__}"
@@ -145,8 +131,8 @@ class TargetedStatefulMonitor(StatefulMonitor):
         return [(cls.for_type, cls.for_event, target) for target in targets]
 
 
-def _subclasses(cls: type[TargetedStatefulMonitor]) -> set[type[TargetedStatefulMonitor]]:
-    found: set[type[TargetedStatefulMonitor]] = set()
+def _subclasses(cls: type[TargetedMonitor]) -> set[type[TargetedMonitor]]:
+    found: set[type[TargetedMonitor]] = set()
     for sub in cls.__subclasses__():
         found.add(sub)
         found |= _subclasses(sub)
@@ -155,10 +141,10 @@ def _subclasses(cls: type[TargetedStatefulMonitor]) -> set[type[TargetedStateful
 
 def monitor_class(
     monitor_type: MonitorType, event: str, target: str | None = None
-) -> type[TargetedStatefulMonitor]:
+) -> type[TargetedMonitor]:
     """The monitor class declared for this event and target, else the one for the event alone."""
-    by_key: dict[tuple[MonitorType, str, str | None], type[TargetedStatefulMonitor]] = {}
-    for cls in _subclasses(TargetedStatefulMonitor):
+    by_key: dict[tuple[MonitorType, str, str | None], type[TargetedMonitor]] = {}
+    for cls in _subclasses(TargetedMonitor):
         for key in cls.declared_for():
             assert key not in by_key, f"{cls.__name__} and {by_key[key].__name__} both declare {key}"
             by_key[key] = cls
@@ -169,7 +155,7 @@ def monitor_class(
 
 
 class TargetedMonitorConfig(MonitorConfig):
-    """Config for a type whose events each have their own TargetedStatefulMonitor subclass.
+    """Config for a type whose events each have their own TargetedMonitor subclass.
 
     `_create` builds the class declared for this config's type, event and target. A config
     with a fixed target (Midas, Blink) overrides `target` with a default that is not saved.
@@ -181,5 +167,5 @@ class TargetedMonitorConfig(MonitorConfig):
     # the item classes); None means the config's `type`.
     uses_classes_of: ClassVar[MonitorType | None] = None
 
-    def _create(self, bus: EventBus, rule: Rule) -> TargetedStatefulMonitor:
+    def _create(self, bus: EventBus, rule: Rule) -> TargetedMonitor:
         return monitor_class(self.uses_classes_of or self.type, self.event, self.target)(rule, bus)

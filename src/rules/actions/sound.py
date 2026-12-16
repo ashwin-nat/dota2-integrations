@@ -10,7 +10,7 @@ from typing import Any
 from src.media import resolve
 from src.rules.actions.base import ActionBinding, ActionExecutor, describe
 from src.rules.actions.drop_filter import DropFilter
-from src.rules.bus import Event, EventBus, EventPayload, EventType
+from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.config import ActionType, PlaySoundAction
 from src.sound import SoundManager
 
@@ -46,8 +46,8 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
             self._filter = DropFilter(drop_ratio, min_interval)
 
     def on_event(self, event: Event) -> None:
-        """Queue every sound bound to the event's key on STARTED; ENDED is ignored."""
-        if event.type is not EventType.STARTED or event.initial:
+        """Queue every sound bound to the event's key."""
+        if event.initial:
             return  # an initial event is a state already true on first look, not something that just happened
         for binding in self._bindings.get(event.key, []):
             self._queue.put_nowait((binding, event))

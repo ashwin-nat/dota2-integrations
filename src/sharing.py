@@ -6,7 +6,7 @@ Layout of the shared folder:
     <folder>/people/<name>.json  one file per person: their rules and soundboard clips
 
 Each person only ever writes their own people/<name>.json, so the sync service never
-has two writers for one file. Lighting settings, logs and rules.json stay local.
+has two writers for one file. Webhooks, logs and rules.json stay local.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src import osutil, shortcuts
 from src.media import LOCAL_MEDIA_DIR, media_dir, media_ref, set_media_dir, unique_path
-from src.rules.config import ActionType, RulesConfig, sound_refs
+from src.rules.config import ActionType, RulesConfig, sound_only, sound_refs
 
 logger = logging.getLogger(__name__)
 
@@ -283,11 +283,7 @@ def publish() -> None:
         # Never publish rules whose sounds aren't there; friends could not copy them anyway
         RulesConfig.model_validate(raw)
         rules = raw["rules"] if isinstance(raw, dict) else raw
-    # Webhooks can carry API keys and only make sense on the owner's network
-    rules = [
-        {**r, "actions": [a for a in r.get("actions", []) if a.get("type") != ActionType.WEBHOOK]}
-        for r in rules
-    ]
+    rules = sound_only(rules)
     clips = []
     if SOUNDBOARD_PATH.exists():
         clips = json.loads(SOUNDBOARD_PATH.read_text(encoding="utf-8")).get("clips", [])
@@ -296,7 +292,7 @@ def publish() -> None:
         "device": _settings.device,
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "platform": osutil.platform_name(),
-        "rules": [r for r in rules if r["actions"]],
+        "rules": rules,
         "soundboard": clips,
     }
     (folder / PEOPLE_DIR).mkdir(parents=True, exist_ok=True)
@@ -343,7 +339,8 @@ def friends() -> list[dict]:
             "kind": "friend",
             "name": path.stem,
             "updated": data.get("updated"),
-            "rules": data.get("rules", []),
+            # Older versions also published light actions
+            "rules": sound_only(data.get("rules", [])),
             "soundboard": data.get("soundboard", []),
         })
     return out

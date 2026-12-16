@@ -16,9 +16,7 @@ dependencies = [
     "pydantic>=2.12.5",
     "pygame>=2.6.1",
     "pystray>=0.19.5",
-    "python-kasa>=0.10.2",
     "sentencepiece>=0.2.3",
-    "tinytuya>=1.15.0",
     "yt-dlp>=2026.10.26",
 ]
 

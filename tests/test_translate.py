@@ -5,12 +5,12 @@ import zipfile
 import pytest
 
 from src import translate
-from src.rules.bus import Event, EventType
+from src.rules.bus import Event
 from src.state.events import ChatChannel, ChatMessage
 
 
 def _event(text):
-    return Event("event:chat_message", EventType.STARTED, 1, 1, payload=ChatMessage(1, 3, ChatChannel.TEAM, text))
+    return Event("event:chat_message", 1, 1, payload=ChatMessage(1, 3, ChatChannel.TEAM, text))
 
 
 class FakeDetector:

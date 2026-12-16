@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast, final
 
 from pydantic import Field, model_validator
 
-from src.rules.monitor_base import Monitor, StateSnapshot
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ class PeriodicMonitorConfig(MonitorConfig):
         return PeriodicMonitor(rule, bus)
 
 
-class PeriodicMonitor(Monitor):
+class PeriodicMonitor(MonitorBase):
     """Fires whenever the game clock passes a time t where t % period == offset % period.
 
     Clock time starts negative (pre-horn) but never goes backwards, so a trigger
@@ -70,7 +70,8 @@ class PeriodicMonitor(Monitor):
         if latest > prev and (self._min_time is None or latest >= self._min_time):
             self._bus.emit(self._event_key)
 
-    def clear(self) -> None:
+    @final
+    def on_clear(self) -> None:
         self._prev_clock = None
 
 
@@ -87,7 +88,7 @@ class OnceMonitorConfig(MonitorConfig):
         return OnceMonitor(rule, bus)
 
 
-class OnceMonitor(Monitor):
+class OnceMonitor(MonitorBase):
     """Fires when the game clock passes `time`: time lies in (previous clock, current clock].
 
     The clock never goes backwards within a match, so this fires at most once. The
@@ -109,5 +110,6 @@ class OnceMonitor(Monitor):
         if prev is not None and prev < self._time <= clock:
             self._bus.emit(self._event_key)
 
-    def clear(self) -> None:
+    @final
+    def on_clear(self) -> None:
         self._prev_clock = None

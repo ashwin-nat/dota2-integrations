@@ -24,10 +24,10 @@ const ABILITY_EVENTS = [
 ];
 
 const GAME_EVENTS = [
-  { type: "map", event: "DAYTIME_STARTED", label: "Day breaks", sub: "Every day cycle", glyph: "☀️", baseline: true },
-  { type: "map", event: "NIGHTTIME_STARTED", label: "Night falls", sub: "Every night cycle", glyph: "🌙", baseline: true },
-  { type: "map", event: "PAUSED", label: "Game paused", sub: "Anyone pauses", glyph: "⏸️", baseline: true },
-  { type: "map", event: "UNPAUSED", label: "Game unpaused", sub: "Play resumes", glyph: "▶️", baseline: true },
+  { type: "map", event: "DAYTIME_STARTED", label: "Day breaks", sub: "Every day cycle", glyph: "☀️" },
+  { type: "map", event: "NIGHTTIME_STARTED", label: "Night falls", sub: "Every night cycle", glyph: "🌙" },
+  { type: "map", event: "PAUSED", label: "Game paused", sub: "Anyone pauses", glyph: "⏸️" },
+  { type: "map", event: "UNPAUSED", label: "Game unpaused", sub: "Play resumes", glyph: "▶️" },
   { type: "hero", event: "HERO_KILLED", label: "You died", sub: "Your hero is killed", glyph: "💀" },
   { type: "hero", event: "HERO_RESPAWNED", label: "You respawned", sub: "Back from the fountain", glyph: "✨" },
   { type: "hero_bool", event: "AGHANIMS_SCEPTER_TRUE", label: "Aghanim's Scepter", sub: "You get the Scepter upgrade", img: itemImg("ultimate_scepter"), monitor: { field: "aghanims_scepter", value: true } },
@@ -61,8 +61,6 @@ const REMINDER_PRESETS = [
   { id: "lotus", label: "Lotus pool", sub: "15 s before each 3:00 lotus", glyph: "🪷", monitor: { period: 180, offset: -15, min_time: 0, max_time: null } },
 ];
 
-const LIGHT_PRESETS = ["#ff0000", "#ff8800", "#ffd23f", "#33cc33", "#00c8ff", "#3355ff", "#a020f0", "#ffffff"];
-
 // ---- State ----
 
 const S = {
@@ -83,7 +81,7 @@ const S = {
   clipQuery: "",
   ruleQuery: "",
   ruleKind: "",       // All rules filters: "" | item | ability | game | reminder
-  ruleAction: "",     // "" | play_sound | light | webhook | missing
+  ruleAction: "",     // "" | play_sound | webhook | missing
   listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
   onlyDiff: true,     // Friends tab: hide rules identical to yours
   sharing: null,      // /api/sharing: folder, name, friends' rules and clips
@@ -103,7 +101,6 @@ const ICONS = {
   trash: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 5v6m4-6v6",
   save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
   sound: "M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
-  light: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2.3h6c0-1.1.4-1.8 1-2.3A7 7 0 0 0 12 2z",
   webhook: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   shuffle: "M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5",
   plus: "M12 5v14M5 12h14",
@@ -220,15 +217,6 @@ function ensureRule(monitor) {
   return rule;
 }
 
-function nextPriority() {
-  let max = 0;
-  for (const r of S.config.rules) for (const a of r.actions) if (a.type === "light" && a.priority) max = Math.max(max, a.priority);
-  return max + 1;
-}
-
-const isBaseline = (monitor) => monitor.type === "map";
-const hex = (a) => "#" + [a.r, a.g, a.b].map((v) => v.toString(16).padStart(2, "0")).join("");
-const rgb = (hexStr) => ({ r: parseInt(hexStr.slice(1, 3), 16), g: parseInt(hexStr.slice(3, 5), 16), b: parseInt(hexStr.slice(5, 7), 16) });
 const stripExt = (name) => name.replace(/\.[^.]+$/, "");
 const fileName = (file) => stripExt(file.replace(/^media\//, ""));
 const mediaLabel = (m) => stripExt(m.name);
@@ -339,8 +327,6 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function actionText(a) {
   if (a.type === "play_sound") return a.clips.length > 1 ? `play one of ${a.clips.length} sounds` : `play ${clipOf(a).file || "(no sound)"}${clipOf(a).volume != null ? ` at ${clipOf(a).volume}%` : ""}`;
-  if (a.type === "light") return `light rgb(${a.r}, ${a.g}, ${a.b})`;
-  if (a.type === "reset_light") return "reset light";
   return a.type;
 }
 
@@ -355,9 +341,6 @@ function describeChanges() {
   if (was.sound?.drop_ratio !== now.sound?.drop_ratio || was.sound?.min_interval !== now.sound?.min_interval) {
     add("Soundboard chattiness", `${Math.round((was.sound?.drop_ratio ?? 0) * 100)}% / ${was.sound?.min_interval ?? 0} s → ${Math.round(now.sound.drop_ratio * 100)}% / ${now.sound.min_interval} s`);
   }
-  if (was.lighting?.enabled !== now.lighting?.enabled) add("Lighting", now.lighting.enabled ? "enabled" : "disabled");
-  if (was.lighting?.vendor !== now.lighting?.vendor) add("Lighting vendor", `${was.lighting?.vendor} → ${now.lighting?.vendor}`);
-  if (!same(was.map_colours, now.map_colours)) add("Day/night colours", "changed");
 
   const wasRules = new Map((was.rules || []).map((r) => [r.id, r]));
   const nowRules = new Map(now.rules.map((r) => [r.id, r]));
@@ -467,7 +450,7 @@ async function save() {
     S.saved = JSON.stringify(S.config);
     S.newRuleIds.clear();
     renderStatus();
-    toast(res.restart_required ? "Saved. Restart the app for the lighting change to apply." : "Saved. Your rules are live, no restart needed.", "ok");
+    toast("Saved. Your rules are live, no restart needed.", "ok");
     render();
   } catch (e) {
     const errors = e.body?.errors || [{ loc: [], msg: e.message }];
@@ -480,7 +463,7 @@ async function save() {
 
 async function powerOff() {
   const unsaved = isDirty() ? "\n\nYou have unsaved changes. They will be lost." : "";
-  if (!confirm(`Turn off Soundbo?\n\nGame sounds and lights stop until you open the app again.${unsaved}`)) return;
+  if (!confirm(`Turn off Soundbo?\n\nGame sounds stop until you open the app again.${unsaved}`)) return;
   try {
     await api("/api/shutdown", { method: "POST" });
   } catch (e) {
@@ -492,7 +475,7 @@ async function powerOff() {
   document.body.replaceChildren(h("div", { class: "off-screen" },
     h("div", { class: "off-glyph" }, "⏻"),
     h("h1", {}, "Soundbo is off"),
-    h("p", {}, "Open the app again to bring back your sounds, lights and this editor. You can close this tab."),
+    h("p", {}, "Open the app again to bring back your sounds and this editor. You can close this tab."),
     S.dataDir ? h("p", { class: "hint" }, "Your rules, sounds and logs are in ", h("code", {}, S.dataDir)) : null));
   document.title = "Soundbo (off)";
 }
@@ -555,8 +538,6 @@ function renderTopbar() {
   $("#master-volume-out").value = `${vol.value}%`;
   S.chatCustom = false;
   renderChattiness();
-  $("#lighting-enabled").checked = S.config.lighting.enabled;
-  $("#lighting-vendor").value = S.config.lighting.vendor;
   renderStatus();
 }
 
@@ -659,8 +640,6 @@ $("#master-volume").addEventListener("input", (e) => {
   $("#master-volume-out").value = `${e.target.value}%`;
   markDirty();
 });
-$("#lighting-enabled").addEventListener("change", (e) => { S.config.lighting.enabled = e.target.checked; markDirty(); });
-$("#lighting-vendor").addEventListener("change", (e) => { S.config.lighting.vendor = e.target.value; markDirty(); });
 $("#save").addEventListener("click", save);
 $("#status").addEventListener("click", (e) => { if (e.currentTarget.classList.contains("dirty")) showChanges(); });
 $("#power").addEventListener("click", powerOff);
@@ -717,7 +696,7 @@ function slot({ img, label, cost, cls = "", count = 0, selected, onclick, title,
 }
 
 const RULE_KINDS = [["", "All triggers"], ["item", "Items"], ["ability", "Abilities"], ["game", "Game events"], ["buff", "Permanent buffs"], ["reminder", "Reminders"]];
-const RULE_ACTIONS = [["", "Any action"], ["play_sound", "Plays a sound"], ["light", "Sets a light"], ["webhook", "Calls a webhook"], ["missing", "Missing sound file"]];
+const RULE_ACTIONS = [["", "Any action"], ["play_sound", "Plays a sound"], ["webhook", "Calls a webhook"], ["missing", "Missing sound file"]];
 const RULE_SORTS = [["default", "File order"], ["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["actions", "Most actions"]];
 const FRIEND_SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["new", "New to you first"], ["name", "Name A–Z"]];
 const RULE_GROUPS = [["hero", "By hero & type"], ["type", "By type"], ["none", "No groups"]];
@@ -840,7 +819,6 @@ function ruleRow(r) {
   const acts = r.actions.flatMap((a) => {
     const off = a.enabled === false ? "off" : "";
     if (a.type === "play_sound") return soundChips(a);
-    if (a.type === "light") return [h("span", { class: `chip ${off}` }, h("span", { class: "swatch", style: { background: hex(a) } }), a.priority ? `prio ${a.priority}` : "baseline")];
     return [h("span", { class: `chip ${off}`, title: a.endpoints.map((e) => e.url).join("\n") }, a.endpoints.length > 1 ? `⇢ ${a.endpoints.length} webhooks` : "⇢ webhook")];
   });
   // A div, not a button: the sound chips hold their own preview buttons
@@ -1700,7 +1678,7 @@ function copyFriendRules(friend, rules, { replace = false, merge = false } = {})
   for (const rule of rules) {
     const copy = structuredClone(rule);
     if (replace) {
-      // Swap only the sounds; your lights and webhooks on that trigger stay
+      // Swap only the sounds; your webhooks on that trigger stay
       const mine = clashingRules(rule);
       for (const r of mine) r.actions = r.actions.filter((a) => a.type !== "play_sound");
       mine[0].actions.unshift(...copy.actions.filter((a) => a.type === "play_sound"));
@@ -1721,9 +1699,6 @@ function copyFriendRules(friend, rules, { replace = false, merge = false } = {})
     let id = base;
     for (let n = 2; S.config.rules.some((r) => r.id === id); n++) id = `${base}_${n}`;
     copy.id = id;
-    // Light priorities must stay unique across your own rules
-    let prio = nextPriority();
-    for (const a of copy.actions) if (a.type === "light" && a.priority != null) a.priority = prio++;
     S.config.rules.push(copy);
   }
   markDirty();
@@ -1949,14 +1924,10 @@ function renderFriend(f) {
       h("span", { class: `thumb ${d.square ? "square" : ""}`, style: d.img ? { backgroundImage: `url("${d.img}")` } : null }, d.glyph || ""),
       h("span", { class: "trig" }, h("div", { class: "t" }, d.title),
         h("div", { class: "s" }, clash ? `You already have: ${clashingRules(r).flatMap((m) => soundClips(m).map((c) => fileName(c.file))).join(", ")}` : d.sub, r.updated ? h("span", { class: "when", title: new Date(r.updated).toLocaleString() }, ` · ${ago(r.updated)}`) : null)),
-      h("span", { class: "acts" }, r.actions.flatMap((a) => {
-        const off = a.enabled === false ? "off" : "";
-        if (a.type === "play_sound") return soundChips(a);
-        return h("span", { class: `chip ${off}` }, h("span", { class: "swatch", style: { background: hex(a) } }), "light");
-      })),
+      h("span", { class: "acts" }, r.actions.flatMap((a) => (a.type === "play_sound" ? soundChips(a) : []))),
       haveRule(r) ? h("span", { class: "have" }, "✓ In yours")
         : clash ? h("span", { class: "copy-choice" },
-          h("button", { class: "btn btn-sm", disabled: broken, title: why || "Use their sound instead of yours (your lights stay)", onclick: () => copyFriendRules(f, [r], { replace: true }) }, icon("swap"), "Replace mine"),
+          h("button", { class: "btn btn-sm", disabled: broken, title: why || "Use their sound instead of yours", onclick: () => copyFriendRules(f, [r], { replace: true }) }, icon("swap"), "Replace mine"),
           h("button", { class: "btn btn-sm btn-ghost", disabled: broken, title: why || "Keep yours and add theirs as a variant; one is picked at random", onclick: () => copyFriendRules(f, [r], { merge: true }) }, icon("plus"), "Add as variant"))
         : h("button", { class: "btn btn-sm", disabled: broken, title: why, onclick: () => copyFriendRules(f, [r]) }, icon("copy"), "Copy"));
   };
@@ -2053,7 +2024,7 @@ function renderShareSetup() {
         h("button", { class: "btn", onclick: () => choose(`${b.path.replace(/[\\/]+$/, "")}${b.path.includes("\\") ? "\\" : "/"}${(st.newFolder ?? "Dota Sounds").trim()}`, true) }, "Create & use")));
 
   return h("div", { class: "share-setup" },
-    h("p", {}, "Share sounds, soundboard clips and rules with friends through a folder you all sync, like Google Drive. Everyone keeps their own rules; you can copy theirs. Lights and webhooks stay private."),
+    h("p", {}, "Share sounds, soundboard clips and rules with friends through a folder you all sync, like Google Drive. Everyone keeps their own rules; you can copy theirs. Webhooks stay private."),
     h("ol", { class: "share-steps" },
       h("li", {}, "Everyone installs ", h("strong", {}, "Google Drive for desktop"), "."),
       h("li", {}, "One person makes a folder (e.g. ", h("em", {}, "Dota Sounds"), ") and shares it with the others as ", h("strong", {}, "Editor"), "."),
@@ -2331,7 +2302,6 @@ function renderInspector() {
     const g = GAME_EVENTS.find((x) => x.type === type && x.event === event);
     head = { title: g.label, img: g.img, glyph: g.glyph, sub: g.sub };
     events = [{ event, label: g.label, desc: g.sub, monitor: { type, event, ...g.monitor } }];
-    if (g.baseline) warn = "Lights set here become the room's baseline colour until the next day/night change.";
   }
 
   const current = events.find((e) => e.event === S.activeEvent) || events[0];
@@ -2433,8 +2403,6 @@ function renderReminderTiming(rule) {
 
 function renderEventBody(ev) {
   const monitor = ev.monitor;
-  // A stack change is a moment, so a light would flash for one update; permanent buffs offer sound and webhook only
-  const noLight = monitor.type === "hero_buff";
   const rules = ev.rule ? [ev.rule] : rulesFor(monitor);
   const actions = rules.flatMap((r) => r.actions.map((a) => ({ rule: r, action: a })));
   const changed = () => { markDirty(); render(); };
@@ -2455,10 +2423,9 @@ function renderEventBody(ev) {
 
   return h("div", { class: "event-body" },
     h("p", { class: "event-desc" }, ev.desc),
-    actions.length ? actions.map(({ rule, action }) => renderAction(rule, action, monitor, changed)) : h("p", { class: "hint" }, noLight ? "Nothing happens yet. Add a sound:" : "Nothing happens yet. Add a sound or a light:"),
+    actions.length ? actions.map(({ rule, action }) => renderAction(rule, action, monitor, changed)) : h("p", { class: "hint" }, "Nothing happens yet. Add a sound:"),
     h("div", { class: "add-row" },
       addSoundButton(add, existing("play_sound")),
-      existing("light") || noLight ? null : h("button", { class: "btn btn-sm", onclick: () => add({ type: "light", enabled: true, r: 255, g: 0, b: 0, priority: isBaseline(monitor) ? null : nextPriority() }) }, icon("light"), "Light"),
       h("button", { class: "btn btn-sm btn-ghost", title: existing("webhook") ? "Add another endpoint to this webhook" : "Call a URL",
         onclick: () => existing("webhook") ? add(null, () => existing("webhook").endpoints.push(newEndpoint())) : add({ type: "webhook", enabled: true, endpoints: [newEndpoint()] }) },
       icon("webhook"), existing("webhook") ? "Webhook (endpoint)" : "Webhook")),
@@ -2624,25 +2591,6 @@ function renderAction(rule, a, monitor, changed) {
       a.enabled = true; changed();
     });
     return card;
-  }
-
-  if (a.type === "light") {
-    const color = h("input", { type: "color", value: hex(a), "aria-label": "Light colour",
-      oninput: (e) => { Object.assign(a, rgb(e.target.value)); markDirty(); } });
-    const presets = h("div", { class: "light-presets" }, LIGHT_PRESETS.map((c) => h("button", {
-      style: { background: c }, title: c, "aria-label": `Set colour ${c}`,
-      onclick: () => { Object.assign(a, rgb(c)); changed(); },
-    })));
-    return h("div", { class: cls },
-      h("div", { class: "action-head" }, h("span", { class: "kind" }, "💡 Set light"), enabled, del),
-      h("div", { class: "field" }, h("span", { class: "lbl" }, "Colour"), color, presets),
-      isBaseline(monitor)
-        ? h("div", { class: "field" }, h("span", { class: "lbl" }, "Priority"), h("span", { class: "hint" }, "Baseline (lowest)"))
-        : h("div", { class: "field", title: "When two lights want to be on, the higher number wins. Each must be different." },
-          h("span", { class: "lbl" }, "Priority"),
-          h("input", { type: "number", min: 1, value: a.priority ?? "", "aria-label": "Priority", onchange: (e) => { a.priority = e.target.value ? +e.target.value : null; changed(); } }),
-          h("span", { class: "hint" }, "higher wins")),
-    );
   }
 
   // webhook: one card, one block per endpoint

@@ -19,13 +19,10 @@ RULES_PATH = Path("rules.json")
 from src import dota_setup, osutil, packs, sharing, stats, translate, tray
 from src.config_ui import setup_config_ui
 from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
-from src.lighting import load_lighting_controller
-from src.lighting.arbiter import LightingArbiter
 from src.log_setup import setup_logging
 from src.recorder import Recorder
 from src.rules import RulesConfig, compile_rules
-from src.rules.actions import (ActionExecutor, LightExecutor, SoundExecutor,
-                               WebhookExecutor)
+from src.rules.actions import ActionExecutor, SoundExecutor, WebhookExecutor
 from src.rules.actions.sound import CLIP_PLAYED_KEY
 from src.rules.bus import EventBus
 from src.rules.uses_monitor import USES_KEY
@@ -71,8 +68,6 @@ async def main(
             logger.error(f"rules.json: {err['msg'].removeprefix('Value error, ')}")
         logger.error("Fix or remove those rules in rules.json, then start again")
         raise SystemExit(1)
-    lighting = load_lighting_controller(rules_config.lighting.vendor, enabled=rules_config.lighting.enabled)
-    await lighting.setup()
 
     queue: asyncio.Queue[dict] = asyncio.Queue()
     # Set by the editor's power button, or the tray icon's Quit (from its own thread)
@@ -86,14 +81,13 @@ async def main(
 
     # --- Rule engine setup ---
     sound = SoundManager(default_volume=rules_config.sound.volume / 100)
-    arbiter = LightingArbiter(lighting)
     bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
     sound_executor = SoundExecutor(sound, bus, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
-    executors: list[ActionExecutor] = [LightExecutor(arbiter), sound_executor, WebhookExecutor()]
+    executors: list[ActionExecutor] = [sound_executor, WebhookExecutor()]
     executor_by_type = {e.action_type: e for e in executors}
     compiled = compile_rules(rules_config.rules, bus, executor_by_type)
-    state = GameState(compiled, bus, arbiter)
+    state = GameState(compiled, bus)
     use_stats = stats.UseStats(bus)
     stats_store = stats.StatsStore()
     stats_writer = stats.StatsWriter(stats_store)
@@ -109,17 +103,14 @@ async def main(
     logger.info(f"Rule engine ready: {len(compiled.monitors)} monitors ({counts})")
     # -------------------------
 
-    def reload_rules(config: RulesConfig) -> bool:
-        """Recompile rules saved from the editor. Returns True if a restart is still needed."""
+    def reload_rules(config: RulesConfig) -> None:
+        """Recompile rules saved from the editor."""
         bus.reset()
         for executor in executors:
             executor.reset()
-        arbiter.clear_all()
         state.set_compiled_rules(compile_rules(config.rules, bus, executor_by_type))
         sound.set_default_volume(config.sound.volume / 100)
         sound_executor.configure_filter(config.sound.drop_ratio, config.sound.min_interval)
-        # The lighting driver is built once at startup
-        return config.lighting != rules_config.lighting
 
     async def watch_friends() -> None:
         """Switch to the shared folder once it appears (Drive mounted late)."""
@@ -184,7 +175,6 @@ async def main(
 
     tasks = [
         asyncio.create_task(ingest(), name="ingest"),
-        asyncio.create_task(arbiter.run(), name="lighting"),
         asyncio.create_task(watch_friends(), name="friends"),
         asyncio.create_task(refresh_packs(), name="packs"),
         asyncio.create_task(publish_library(), name="library"),

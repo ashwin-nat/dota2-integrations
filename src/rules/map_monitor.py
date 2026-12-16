@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Literal, final
 
-from src.rules.monitor_base import Monitor, StateSnapshot
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
 if TYPE_CHECKING:
@@ -14,13 +14,11 @@ class MapMonitorConfig(MonitorConfig):
     type: Literal[MonitorType.MAP]
     event: Literal["DAYTIME_STARTED", "NIGHTTIME_STARTED", "PAUSED", "UNPAUSED"]
 
-    takes_light_priority: ClassVar[bool] = False  # map rules are the baseline colour
-
     def _create(self, bus: EventBus, rule: Rule) -> MapMonitor:
         return MapMonitor(rule, bus)
 
 
-class MapMonitor(Monitor):
+class MapMonitor(MonitorBase):
     """Watches map state transitions and emits events.
 
     Each instance handles one map-level event type.
@@ -56,7 +54,7 @@ class MapMonitor(Monitor):
                 self._maybe_emit(daytime, paused, is_initial=False)
 
     def _maybe_emit(self, daytime: bool, paused: bool, is_initial: bool) -> None:
-        # Day/night report their starting state (the light colour needs it); a pause
+        # Day/night report their starting state (as initial events, so no sound plays); a pause
         # event means the game *changed* to that state, so nothing fires on the first look.
         if is_initial and self._event in {"PAUSED", "UNPAUSED"}:
             return
@@ -69,6 +67,7 @@ class MapMonitor(Monitor):
         elif self._event == "UNPAUSED" and not paused:
             self._bus.emit(self._event_key)
 
-    def clear(self) -> None:
+    @final
+    def on_clear(self) -> None:
         self._prev_daytime = None
         self._prev_paused = None

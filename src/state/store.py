@@ -1,6 +1,5 @@
 import logging
 
-from src.lighting.arbiter import LightingArbiter
 from src.rules.bus import EventBus
 from src.rules.compiler import CompiledRules
 from src.rules.monitor_base import StateSnapshot
@@ -15,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class GameState:
-    def __init__(self, compiled_rules: CompiledRules, bus: EventBus, light_arbiter: LightingArbiter):
+    def __init__(self, compiled_rules: CompiledRules, bus: EventBus):
         self._last_ignored_state: str | None = None  # log a skipped game state once, not per frame
         self._version: int = 0
         self.raw: dict | None = None  # latest payload as received, for the /state debug endpoint
@@ -27,7 +26,6 @@ class GameState:
 
         self._compiled_rules = compiled_rules
         self._bus = bus  # stamped with game/clock time so emitted events carry it
-        self._light_arbiter = light_arbiter  # committed once per processed update
         self._prev_items: Items | None = None
         self._abilities_logged: bool = False
         self.event_processor = EventProcessor(bus)
@@ -42,7 +40,7 @@ class GameState:
     def update(self, data: dict):
         # This method is synchronous. Only CPU-bound operations (parsing, diffing,
         # state comparisons) belong here. For I/O-bound work such as playing sounds
-        # or controlling lights, monitors must emit an event onto the EventBus and
+        # or calling webhooks, monitors must emit an event onto the EventBus and
         # let the action executors handle it (their workers run the async parts).
         self._version += 1
         self.raw = data
@@ -101,7 +99,6 @@ class GameState:
         self._compiled_rules.evaluate_all(snap)
         if self.items is not None:
             self._prev_items = self.items
-        self._light_arbiter.commit()
 
     def _update_before_horn(self, map: dict) -> None:
         """Pre-game: the clock counts up to the horn, so only timers run. Heroes and items wait for the horn."""
@@ -112,7 +109,6 @@ class GameState:
         self._bus.clock_time = new_map.clock_time
         self._bus.match_id = new_map.matchid
         self._compiled_rules.evaluate_before_horn(StateSnapshot(None, None, None, None, None, new_map))
-        self._light_arbiter.commit()
 
     def _publish_game_ended(self, map: dict, provider: dict) -> None:
         """Publish GAME_ENDED_KEY once per match; post-game lasts about 8-17 updates."""
@@ -135,7 +131,7 @@ class GameState:
             "enabled": self._bus.history is not None,
             "published": self._bus.published,
             "recent": [
-                {"key": e.key, "type": e.type.value, "game_time": e.game_time, "clock_time": e.clock_time}
+                {"key": e.key, "game_time": e.game_time, "clock_time": e.clock_time}
                 for e in (self._bus.history or ())
             ],
         }
@@ -145,7 +141,6 @@ class GameState:
         new_id = new_map.matchid if new_map else None
         if new_id != old_id:
             self._compiled_rules.clear_all()
-            self._light_arbiter.clear_all()
             self._prev_items = None
             self._abilities_logged = False
             logger.info(f"Match changed from {old_id} to {new_id}")

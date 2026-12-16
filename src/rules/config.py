@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Union
@@ -24,8 +25,12 @@ logger = logging.getLogger(__name__)
 
 class ActionType(StrEnum):
     PLAY_SOUND  = "play_sound"
-    LIGHT       = "light"
     WEBHOOK     = "webhook"
+
+
+# Action types that were removed. rules.json files from before may still have them;
+# RulesConfig.load drops them (see without_removed_actions).
+REMOVED_ACTION_TYPES = ("light", "reset_light")
 
 
 # --- Sound config ---
@@ -46,19 +51,6 @@ class SoundConfig(BaseModel):
     @classmethod
     def _clamp_interval(cls, v: float) -> float:
         return max(0.0, v)
-
-
-# --- Lighting config ---
-
-class LightingVendor(StrEnum):
-    TAPO = "tapo"
-    TUYA = "tuya"
-    LOG  = "log"
-
-
-class LightingConfig(BaseModel):
-    enabled: bool = False
-    vendor: LightingVendor = LightingVendor.TAPO
 
 
 # --- Actions ---
@@ -85,17 +77,6 @@ class PlaySoundAction(BaseAction):
         if total != 100:
             raise ValueError(f"clip probabilities must sum to 100, got {total}")
         return self
-
-
-class LightAction(BaseAction):
-    type: Literal[ActionType.LIGHT]
-    r: int = Field(ge=0, le=255)
-    g: int = Field(ge=0, le=255)
-    b: int = Field(ge=0, le=255)
-    # Higher wins and doubles as the request's identity, so it must be unique
-    # across rules. Required on every non-map rule; must be unset on map
-    # monitors, which always use the hard-coded baseline (priority 0).
-    priority: int | None = Field(ge=1, default=None)
 
 
 class WebhookEndpoint(BaseModel):
@@ -127,7 +108,7 @@ class WebhookAction(BaseAction):
 
 
 AnyAction = Annotated[
-    Union[PlaySoundAction, LightAction, WebhookAction],
+    Union[PlaySoundAction, WebhookAction],
     Field(discriminator="type"),
 ]
 
@@ -150,6 +131,47 @@ def sound_refs(action: dict) -> list[str]:
     if action.get("type") != ActionType.PLAY_SOUND:
         return []
     return [c["file"] for c in action.get("clips", []) if c.get("file")]
+
+
+def without_removed_actions(data: dict) -> tuple[dict, str]:
+    """Drop removed action types (lights) from raw rules.json data, and the rules left with no action.
+
+    Returns the cleaned data and a description of what was removed ("" if nothing was).
+    """
+    if not isinstance(data, dict):
+        return data, ""  # not a valid rules.json; validation reports it
+    data = dict(data)
+    removed: list[str] = []
+    for key in ("lighting", "map_colours"):
+        if data.pop(key, None) is not None:
+            removed.append(f"the {key!r} settings")
+    kept, actions, dropped = [], 0, 0
+    for rule in data.get("rules", []):
+        old = rule.get("actions", []) if isinstance(rule, dict) else []
+        new = [a for a in old if not (isinstance(a, dict) and a.get("type") in REMOVED_ACTION_TYPES)]
+        actions += len(old) - len(new)
+        if old and not new:
+            dropped += 1  # it only set a light
+            continue
+        kept.append({**rule, "actions": new} if len(new) != len(old) else rule)
+    if actions:
+        removed.insert(0, f"{actions} light action(s)" + (f" and {dropped} rule(s) that only had one" if dropped else ""))
+        data["rules"] = kept
+    return data, ", ".join(removed)
+
+
+def sound_only(rules: list) -> list:
+    """Raw rules with only their sound actions, dropping rules left with none.
+
+    For rules that go to or come from other people: webhooks can carry API keys and only make
+    sense on the owner's network, and files from older versions can still have light actions.
+    """
+    out = []
+    for r in rules:
+        actions = [a for a in r.get("actions", []) if a.get("type") == ActionType.PLAY_SOUND]
+        if actions:
+            out.append({**r, "actions": actions})
+    return out
 
 
 # --- Monitor configs ---
@@ -215,7 +237,6 @@ class Rule(BaseModel):
 class RulesConfig(BaseModel):
     rules: list[Rule] = Field(default_factory=list)
     sound: SoundConfig = Field(default_factory=SoundConfig)
-    lighting: LightingConfig = Field(default_factory=LightingConfig)
 
     @model_validator(mode="after")
     def validate_unique_ids(self) -> RulesConfig:
@@ -225,28 +246,6 @@ class RulesConfig(BaseModel):
             if rule.id in seen:
                 raise ValueError(f"Rule id {rule.id!r} is used by more than one rule")
             seen.add(rule.id)
-        return self
-
-    @model_validator(mode="after")
-    def validate_light_priorities(self) -> RulesConfig:
-        seen: dict[int, str] = {}
-        for rule in self.rules:
-            for action in rule.actions:
-                if not (isinstance(action, LightAction) and action.enabled):
-                    continue
-                if not rule.monitor.takes_light_priority:
-                    if action.priority is not None:
-                        raise ValueError(
-                            f"Rule {rule.id!r}: priority cannot be set on map monitors (they are the baseline)"
-                        )
-                    continue
-                if action.priority is None:
-                    raise ValueError(f"Rule {rule.id!r}: light action requires a priority")
-                if action.priority in seen:
-                    raise ValueError(
-                        f"Rule {rule.id!r}: light priority {action.priority} already used by rule {seen[action.priority]!r}"
-                    )
-                seen[action.priority] = rule.id
         return self
 
     def stamp_updated(self, saved: RulesConfig, now: str) -> None:
@@ -277,13 +276,18 @@ class RulesConfig(BaseModel):
             path.write_text(config.model_dump_json(indent=4))
             return config
         raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data, removed = without_removed_actions(json.loads(raw))
+        if removed:
+            # Once, for a file from before lights were removed: keep the old file, then rewrite it below
+            backup = path.with_name(f"{path.stem}.backup-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+            backup.write_bytes(path.read_bytes())
+            logger.warning(f"Lights are no longer supported: removed {removed} from {path.name} (the old file is {backup.name})")
         config = cls.model_validate(data, context={"allow_missing_sounds": allow_missing_sounds})
         if allow_missing_sounds and (missing := config.missing_sounds()):
             shown = ", ".join(f"{file} ({rule})" for rule, file in missing[:10])
             more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
             logger.warning(f"{len(missing)} sound file(s) not found; those sounds won't play until they're back: {shown}{more}")
         dumped = config.model_dump()
-        if dumped != data:
+        if removed or dumped != data:
             path.write_text(json.dumps(dumped, indent=4))
         return config

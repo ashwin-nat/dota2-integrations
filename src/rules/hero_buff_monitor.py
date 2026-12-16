@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast, final
 
-from src.rules.monitor_base import StateSnapshot, StatefulMonitor
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
 if TYPE_CHECKING:
@@ -24,8 +24,8 @@ class HeroBuffMonitorConfig(MonitorConfig):
         return HeroBuffMonitor(rule, bus)
 
 
-class HeroBuffMonitor(StatefulMonitor):
-    """Fires when a permanent buff's stacks rise (STACK_GAINED) or fall (STACK_LOST), ends on the next update.
+class HeroBuffMonitor(MonitorBase):
+    """Fires when a permanent buff's stacks rise (STACK_GAINED) or fall (STACK_LOST).
 
     A missing key counts as 0 (Leviathan's Catch goes `{}` -> 1; Muerta starts at 0). A gap
     that spans several steps fires once. The first update only records the count, so joining
@@ -43,7 +43,6 @@ class HeroBuffMonitor(StatefulMonitor):
         if hero is None:
             return
         current = hero.permanent_buffs.get(self._buff, 0)
-        self._end()
         prev = self._prev
         if prev is not None:
             if current > prev and self._gained:
@@ -52,6 +51,6 @@ class HeroBuffMonitor(StatefulMonitor):
                 self._fire()
         self._prev = current
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev = None

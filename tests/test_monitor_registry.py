@@ -7,10 +7,9 @@ import pytest
 from src.rules.ability_monitors import (
     AbilityCooldownStartedMonitor,
     AbilityMonitorConfig,
-    ChargeOfDarknessCooldownStartedMonitor,
+    RestartingCooldownStartedMonitor,
 )
 from src.rules.item_monitors import (
-    BkbCooldownStartedMonitor,
     BlinkCooldownStartedMonitor,
     WardCooldownStartedMonitor,
     BlinkMonitorConfig,
@@ -19,7 +18,7 @@ from src.rules.item_monitors import (
     ItemMonitorConfig,
     MidasMonitorConfig,
 )
-from src.rules.monitor_base import TargetedStatefulMonitor, monitor_class
+from src.rules.monitor_base import TargetedMonitor, monitor_class
 from src.rules.monitor_config import MonitorType
 
 
@@ -45,7 +44,7 @@ def test_every_config_event_has_a_class(config, monitor):
 
 def test_target_specific_class_wins_and_others_fall_back():
     assert monitor_class(MonitorType.ITEM, "COOLDOWN_STARTED", "item_blink") is BlinkCooldownStartedMonitor
-    assert monitor_class(MonitorType.ITEM, "COOLDOWN_STARTED", "item_black_king_bar") is BkbCooldownStartedMonitor
+    assert monitor_class(MonitorType.ITEM, "COOLDOWN_STARTED", "item_black_king_bar") is CooldownStartedMonitor
     assert monitor_class(MonitorType.ITEM, "COOLDOWN_STARTED", "item_manta") is CooldownStartedMonitor
     for ward in ("item_ward_observer", "item_ward_sentry", "item_ward_dispenser"):
         assert monitor_class(MonitorType.ITEM, "COOLDOWN_STARTED", ward) is WardCooldownStartedMonitor
@@ -53,13 +52,17 @@ def test_target_specific_class_wins_and_others_fall_back():
     assert monitor_class(MonitorType.ITEM, "COOLDOWN_READY", "item_blink") is CooldownReadyMonitor
     assert (
         monitor_class(MonitorType.ABILITY, "COOLDOWN_STARTED", "spirit_breaker_charge_of_darkness")
-        is ChargeOfDarknessCooldownStartedMonitor
+        is RestartingCooldownStartedMonitor
+    )
+    assert (
+        monitor_class(MonitorType.ABILITY, "COOLDOWN_STARTED", "centaur_work_horse")
+        is RestartingCooldownStartedMonitor
     )
     assert monitor_class(MonitorType.ABILITY, "COOLDOWN_STARTED", "spectre_reality") is AbilityCooldownStartedMonitor
 
 
 def test_two_classes_declaring_the_same_event_are_refused():
-    class Dup(TargetedStatefulMonitor):
+    class Dup(TargetedMonitor):
         for_type = MonitorType.ITEM
         for_event = "COOLDOWN_READY"
 
@@ -71,7 +74,7 @@ def test_two_classes_declaring_the_same_event_are_refused():
 
 
 def test_targeted_monitor_without_event_asserts():
-    class Missing(TargetedStatefulMonitor):
+    class Missing(TargetedMonitor):
         def evaluate(self, snap):
             pass
 

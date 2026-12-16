@@ -8,7 +8,7 @@ from aiohttp import web
 
 from src import drive, osutil, packs, sharing, shortcuts
 from src.media import media_dir
-from src.rules.config import RulesConfig
+from src.rules.config import RulesConfig, sound_only
 
 
 def _cloud_folders() -> list[dict]:
@@ -26,7 +26,7 @@ def _looks_shared(p: Path) -> bool:
     return (p / sharing.PEOPLE_DIR).is_dir()
 
 
-def setup_sharing(app: web.Application, rules_path: Path, reload: Callable[[RulesConfig], bool]) -> None:
+def setup_sharing(app: web.Application, rules_path: Path, reload: Callable[[RulesConfig], None]) -> None:
     """Mount /api/sharing: turn the shared folder on or off, browse for the folder."""
     routes = web.RouteTableDef()
 
@@ -44,7 +44,7 @@ def setup_sharing(app: web.Application, rules_path: Path, reload: Callable[[Rule
                 {
                     "key": f"{sharing.PACK_PREFIX}{p['id']}", "kind": "pack", "id": p["id"], "name": p["name"],
                     "source": p.get("source"), "updated": p.get("updated"), "imported": p.get("imported"),
-                    "rules": p["rules"], "soundboard": p["soundboard"],
+                    "rules": sound_only(p["rules"]), "soundboard": p["soundboard"],
                 }
                 for p in packs.list_packs()
             ],

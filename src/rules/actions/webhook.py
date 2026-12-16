@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 import aiohttp
 
 from src.rules.actions.base import ActionBinding, ActionExecutor, describe
-from src.rules.bus import Event, EventType
+from src.rules.bus import Event
 from src.rules.config import ActionType, WebhookAction, WebhookEndpoint
 
 logger = logging.getLogger(__name__)
@@ -26,9 +26,7 @@ class WebhookExecutor(ActionExecutor[WebhookAction]):
         self._tasks: set[asyncio.Task[None]] = set()
 
     def on_event(self, event: Event) -> None:
-        """Queue every webhook bound to the event's key on STARTED; ENDED is ignored."""
-        if event.type is not EventType.STARTED:
-            return
+        """Queue every webhook bound to the event's key."""
         for binding in self._bindings.get(event.key, []):
             self._queue.put_nowait((binding, event))
 

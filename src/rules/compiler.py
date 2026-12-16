@@ -9,7 +9,7 @@ from typing import Any
 from src.rules.actions import ActionBinding, ActionExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType, Rule
-from src.rules.monitor_base import Monitor, StateSnapshot
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.uses_monitor import uses_rule
 
 logger = logging.getLogger(__name__)
@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 @dataclass
 class CompiledRules:
     """Every monitor built from rules.json, one per rule, in rule order, then the built-in ones."""
-    monitors: list[Monitor] = field(default_factory=list)
-    builtin: list[Monitor] = field(default_factory=list)  # not from a rule (the stats' uses monitor)
+    monitors: list[MonitorBase] = field(default_factory=list)
+    builtin: list[MonitorBase] = field(default_factory=list)  # not from a rule (the stats' uses monitor)
 
     def evaluate_all(self, snap: StateSnapshot) -> None:
         """Run every monitor against one update."""

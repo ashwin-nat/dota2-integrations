@@ -25,7 +25,7 @@ uv run python tools/replay.py recordings/x.jsonl --instant      # no delays
 uv run python tools/replay.py recordings/x.jsonl --step         # interactive
 ```
 
-Rules fire for real (sounds, lights, webhooks), so use a scratch `rules.json` with harmless actions when debugging.
+Rules fire for real (sounds, webhooks), so use a scratch `rules.json` with `sound.volume` 0 and no webhooks when debugging.
 
 ## Step mode
 
@@ -55,7 +55,7 @@ A worked example: the `centaur_work_horse` ability monitor stopped working once 
 7. **State the limits.** Write down what the fix doesn't cover (e.g. other heroes whose abilities swap slots), so the next person knows where to look.
 
 Gotchas when reproducing:
-- A rule with no enabled actions is skipped at compile time and will never fire or log; give the scratch rule a harmless action (a light needs a `priority`).
+- A rule with no enabled actions is skipped at compile time and will never fire or log; give the scratch rule a sound action (with `sound.volume` 0).
 - The app rewrites `rules.json` on load, so edit it with the app stopped.
 - Only one app can hold port 6969. If `/state` returns 404 or frames seem ignored, an older instance is probably still running.
 - `ts` is the stable key for a frame; frame numbers in the stepper are 1-based and shift if the recording is trimmed.

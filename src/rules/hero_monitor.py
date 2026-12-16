@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast, final
 
 from pydantic import computed_field, field_validator
 
-from src.rules.monitor_base import StateSnapshot, StatefulMonitor
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 from src.state.hero import HeroState
 
@@ -34,7 +34,7 @@ class HeroMonitorConfig(MonitorConfig):
 
 
 class HeroBoolMonitorConfig(MonitorConfig):
-    """Active while one of the hero's true/false flags (`field`) equals `value`, from the change to it."""
+    """Fires when one of the hero's true/false flags (`field`) changes to `value`."""
     type: Literal[MonitorType.HERO_BOOL]
     field: str  # a HeroState bool, e.g. "stunned" or "aghanims_shard"
     value: bool = True
@@ -78,8 +78,8 @@ class HeroIntMonitorConfig(MonitorConfig):
         return HeroIntMonitor(rule, bus)
 
 
-class HeroBoolMonitor(StatefulMonitor):
-    """Active while a hero flag equals the wanted value, from the change to it until it changes back.
+class HeroBoolMonitor(MonitorBase):
+    """Fires when a hero flag changes to the wanted value.
 
     The first update only records the flag, so joining mid-game with the flag already
     in the wanted state does not fire.
@@ -102,20 +102,17 @@ class HeroBoolMonitor(StatefulMonitor):
         current = getattr(hero, self._field)
         if current is None:
             return
-        if current == self._value:
-            if self._prev is not None and self._prev != current:
-                self._fire()
-        else:
-            self._end()
+        if current == self._value and self._prev is not None and self._prev != current:
+            self._fire()
         self._prev = current
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev = None
 
 
 class HeroAliveMonitor(HeroBoolMonitor):
-    """HERO_KILLED is active while the hero is dead, HERO_RESPAWNED while alive.
+    """HERO_KILLED fires when the hero dies, HERO_RESPAWNED when it respawns.
 
     Why its own class: death/respawn came before hero_bool and keeps its legacy `hero` config and
     event names, so this maps those events onto the `alive` flag instead of reading field/value.
@@ -125,8 +122,8 @@ class HeroAliveMonitor(HeroBoolMonitor):
         return "alive", rule.monitor.event == "HERO_RESPAWNED"
 
 
-class HeroIntMonitor(StatefulMonitor):
-    """Fires when a hero number is higher than in the previous update, and ends on the next one (a moment).
+class HeroIntMonitor(MonitorBase):
+    """Fires when a hero number is higher than in the previous update.
 
     The first update only records the number, so joining mid-game does not fire. Buyback is
     the motivating case: `buyback_cooldown` jumps 0 -> a large value (a game-time stamp, not a
@@ -145,11 +142,10 @@ class HeroIntMonitor(StatefulMonitor):
         current = getattr(hero, self._field)
         if current is None:
             return
-        self._end()
         if self._prev is not None and current > self._prev:
             self._fire()
         self._prev = current
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev = None

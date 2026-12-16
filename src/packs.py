@@ -29,7 +29,7 @@ import certifi
 
 from src.config_ui.files import AUDIO_EXTENSIONS
 from src.media import media_dir, media_ref, resolve, unique_path
-from src.rules.config import ActionType, sound_refs
+from src.rules.config import ActionType, sound_only, sound_refs
 
 logger = logging.getLogger(__name__)
 
@@ -50,23 +50,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _without_webhooks(rules: list) -> list:
-    # Webhooks can carry API keys and only make sense on the owner's network
-    out = []
-    for r in rules:
-        actions = [a for a in r.get("actions", []) if a.get("type") != ActionType.WEBHOOK]
-        if actions:
-            out.append({**r, "actions": actions})
-    return out
-
-
 def export_pack(name: str) -> bytes:
     """Zip this install's rules, soundboard clips and every sound they use."""
     rules: list = []
     if RULES_PATH.exists():
         raw = json.loads(RULES_PATH.read_text(encoding="utf-8"))
         rules = raw["rules"] if isinstance(raw, dict) else raw
-    rules = _without_webhooks(rules)
+    rules = sound_only(rules)
     clips = json.loads(SOUNDBOARD_PATH.read_text(encoding="utf-8")).get("clips", []) if SOUNDBOARD_PATH.exists() else []
     refs = {f for r in rules for a in r["actions"] for f in sound_refs(a)}
     refs |= {c["file"] for c in clips}
@@ -103,7 +93,7 @@ def _library_contents(folder: Path) -> tuple[dict, list[Path]]:
     seen_clips: set[str] = set()
     for person in people:
         for r in person.get("rules", []):
-            # Only sounds: lights are for the owner's room
+            # Only sounds: webhooks stay on the owner's computer
             sounds = [a for a in r.get("actions", []) if a.get("type") == ActionType.PLAY_SOUND]
             key = json.dumps([r.get("monitor"), sorted(f for a in sounds for f in sound_refs(a))], sort_keys=True)
             if not sounds or key in seen_rules:
@@ -280,7 +270,7 @@ def import_pack(data: bytes, source: str | None = None) -> dict:
         if target.name != base:
             renamed[f"media/{base}"] = media_ref(target)
 
-    rules = _without_webhooks(meta.get("rules", []))
+    rules = sound_only(meta.get("rules", []))
     for r in rules:
         for a in r["actions"]:
             if a.get("type") == ActionType.PLAY_SOUND:

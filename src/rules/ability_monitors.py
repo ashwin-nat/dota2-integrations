@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, final
 
 from src.state.abilities import Abilities, Ability, ChargeAbility
-from src.rules.monitor_base import StateSnapshot, TargetedMonitorConfig, TargetedStatefulMonitor
+from src.rules.monitor_base import StateSnapshot, TargetedMonitor, TargetedMonitorConfig
 from src.rules.monitor_config import MonitorType
 
 if TYPE_CHECKING:
@@ -12,14 +12,14 @@ if TYPE_CHECKING:
 
 
 class AbilityMonitorConfig(TargetedMonitorConfig):
-    """Ability events. Abilities with their own class for an event (Charge of Darkness) set `for_target` on it."""
+    """Ability events. Abilities with their own class for an event (Charge of Darkness, Work Horse) set `for_target` on it."""
     type: Literal[MonitorType.ABILITY]
     target: str  # internal ability name, e.g. "spectre_spectral_dagger"
     event: Literal["COOLDOWN_STARTED"]
 
 
-class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
-    """Active while the target ability is on cooldown, from the 0 to > 0 transition.
+class AbilityCooldownStartedMonitor(TargetedMonitor):
+    """Fires when the target ability is cast: its cooldown rises, or a charge is spent.
 
     Only tracks learned abilities (level > 0). max_cooldown is not used because
     the game reports it unreliably. Picking an ability that actually has a
@@ -50,7 +50,6 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
             return
         if ability is None or ability.level == 0:
             self._reset_tracking()
-            self._end()
         elif isinstance(ability, ChargeAbility):
             self._evaluate_charges(ability)
         else:
@@ -89,13 +88,9 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         return True
 
     def _evaluate_charges(self, ability: ChargeAbility) -> None:
-        """Charge shape: `cooldown` doesn't track it, a cast is a charge being
-        spent. Active while a charge is recharging."""
+        """Charge shape: `cooldown` doesn't track it, a cast is a charge being spent."""
         if self._prev_charges is not None and ability.charges < self._prev_charges:
-            self._end()
             self._fire()
-        elif ability.charge_cooldown == 0:
-            self._end()
         self._prev_charges = ability.charges
 
     def _evaluate_cooldown(self, ability: Ability) -> None:
@@ -111,10 +106,7 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         elif self._is_cast(self._prev_cooldown, cooldown) and not self._transformed:
             # A rise means a cast. Frames arrive ~1 s apart, so a short cooldown
             # recast the moment it comes up can jump 1 -> 3 without a 0 frame.
-            self._end()
             self._fire()
-        elif cooldown == 0:
-            self._end()
         if cooldown == 0 or self._transformed:
             self._transformed = False
         self._prev_cooldown = cooldown
@@ -128,8 +120,8 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         self._prev_charges = None
         self._transformed = False
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev_cooldown = None
         self._prev_charges = None
         self._slot_id = None
@@ -138,22 +130,21 @@ class AbilityCooldownStartedMonitor(TargetedStatefulMonitor):
         self._seen_a_frame = False
 
 
-class ChargeOfDarknessCooldownStartedMonitor(AbilityCooldownStartedMonitor):
-    """Spirit Breaker's Charge of Darkness: fire once, when it is cast.
+class RestartingCooldownStartedMonitor(AbilityCooldownStartedMonitor):
+    """Abilities whose cooldown restarts when their effect ends: fire once, when cast.
 
-    Why its own class: the game restarts the cooldown when the hero arrives,
-    so the generic monitor is fired twice per long charge. Details:
+    Why its own class: the game starts the cooldown on the cast and starts it again when the
+    effect ends, so the generic monitor (any rise is a cast) fires twice. Here only a jump from
+    "ready" (cooldown 0) counts as a cast. The ability keeps its name in its slot through the
+    restart, so the transform handling never sees it.
 
-    The game starts the cooldown when you cast it, and then starts it again
-    when Spirit Breaker reaches the target (16 -> 22 in the long charge in
-    recordings/charge_trigger_twice_bug.jsonl). The ability itself stays in its
-    slot under the same name, so the transform handling never sees it. To the
-    generic monitor that second jump looks like another cast, but nothing was
-    cast: the hero just arrived. So here only a jump from "ready" (cooldown 0)
-    counts as a cast. (On a short charge the second start gives the same number
-    as the first, so it never looked like a jump in the first place.)
+    - Charge of Darkness restarts when Spirit Breaker reaches the target (16 -> 22 in the long
+      charge in recordings/charge_trigger_twice_bug.jsonl). On a short charge the second start
+      gives the same number as the first, so it never looked like a jump.
+    - Work Horse restarts when its effect ends, six seconds after the cast (30 -> 35 at clock 131
+      in recordings/centaur_demo_test.jsonl).
     """
-    for_target = ("spirit_breaker_charge_of_darkness",)
+    for_target = ("spirit_breaker_charge_of_darkness", "centaur_work_horse")
 
     def _is_cast(self, prev_cooldown: int, cooldown: int) -> bool:
         return prev_cooldown == 0 and cooldown > 0

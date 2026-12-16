@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, final
 
 from pydantic import Field
 
-from src.rules.monitor_base import StateSnapshot, TargetedMonitorConfig, TargetedStatefulMonitor
+from src.rules.monitor_base import StateSnapshot, TargetedMonitorConfig, TargetedMonitor
 from src.rules.monitor_config import MonitorType
 from src.state.items import BaseItem, NoChargeItem, SingleChargeItem, MultiChargeItem
 
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class ItemMonitorConfig(TargetedMonitorConfig):
-    """Item events. Items with their own class for an event (Blink, BKB, wards) set `for_target` on it."""
+    """Item events. Items with their own class for an event (Blink, wards) set `for_target` on it."""
     type: Literal[MonitorType.ITEM]
     event: Literal["COOLDOWN_READY", "COOLDOWN_STARTED", "ITEM_ACQUIRED", "ITEM_LOST"]
 
@@ -45,8 +45,8 @@ class BlinkMonitorConfig(TargetedMonitorConfig):
     uses_classes_of = MonitorType.ITEM
 
 
-class CooldownReadyMonitor(TargetedStatefulMonitor):
-    """Active while the target item is off cooldown, from the > 0 to 0 transition."""
+class CooldownReadyMonitor(TargetedMonitor):
+    """Fires when the target item comes off cooldown (> 0 to 0)."""
     for_type = MonitorType.ITEM
     for_event = "COOLDOWN_READY"
 
@@ -62,21 +62,23 @@ class CooldownReadyMonitor(TargetedStatefulMonitor):
         cooldown = _get_cooldown(curr)
         if cooldown is None:
             self._prev_cooldown = None
-            self._end()
             return
         if self._prev_cooldown is not None and self._prev_cooldown > 0 and cooldown == 0:
             self._fire()
-        elif cooldown > 0:
-            self._end()
         self._prev_cooldown = cooldown
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev_cooldown = None
 
 
-class CooldownStartedMonitor(TargetedStatefulMonitor):
-    """Active while the target item is on cooldown, from the 0 to > 0 transition."""
+class CooldownStartedMonitor(TargetedMonitor):
+    """Fires when the target item is used: its cooldown rises to (nearly) its full value.
+
+    Any rise counts, not only one from 0: updates come about a second apart, so an item used the
+    moment it comes off cooldown can read 1 -> 55 with no 0 in between (Arcane Boots in
+    recordings/ad_snap_buyback.jsonl, frame 2501), as abilities do.
+    """
     for_type = MonitorType.ITEM
     for_event = "COOLDOWN_STARTED"
 
@@ -92,27 +94,24 @@ class CooldownStartedMonitor(TargetedStatefulMonitor):
         cooldown = _get_cooldown(curr)
         if cooldown is None:
             self._prev_cooldown = None
-            self._end()
             return
         assert isinstance(curr, (NoChargeItem, SingleChargeItem, MultiChargeItem))
         if self._started(curr, cooldown):
             logger.info(f"Emitting {self._event_key} because cooldown started (was {self._prev_cooldown}, now {cooldown})")
             logger.info(f"Item state: {curr}")
             self._fire()
-        elif cooldown == 0:
-            self._end()
         self._prev_cooldown = cooldown
 
     def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        return self._prev_cooldown == 0 and _just_used(curr, cooldown)
+        return self._prev_cooldown is not None and cooldown > self._prev_cooldown and _just_used(curr, cooldown)
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._prev_cooldown = None
 
 
-class ItemAcquiredMonitor(TargetedStatefulMonitor):
-    """Active while the target item is anywhere in the inventory."""
+class ItemAcquiredMonitor(TargetedMonitor):
+    """Fires when the target item appears anywhere in the inventory."""
     for_type = MonitorType.ITEM
     for_event = "ITEM_ACQUIRED"
 
@@ -127,18 +126,17 @@ class ItemAcquiredMonitor(TargetedStatefulMonitor):
         found = items.find(self._target) is not None
         if not found:
             self._seen = False
-            self._end()
         elif not self._seen:
             self._seen = True
             self._fire()
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._seen = False
 
 
-class ItemLostMonitor(TargetedStatefulMonitor):
-    """Active from when the target item disappears from the inventory until it returns."""
+class ItemLostMonitor(TargetedMonitor):
+    """Fires when the target item disappears from the inventory."""
     for_type = MonitorType.ITEM
     for_event = "ITEM_LOST"
 
@@ -153,50 +151,45 @@ class ItemLostMonitor(TargetedStatefulMonitor):
         has_item = items.find(self._target) is not None
         if self._had_item and not has_item:
             self._fire()
-        elif has_item:
-            self._end()
         self._had_item = has_item
 
-    def clear(self) -> None:
-        super().clear()
+    @final
+    def on_clear(self) -> None:
         self._had_item = False
 
 
-class MidasChargedMonitor(TargetedStatefulMonitor):
-    """Active while Midas has exactly 1 charge, including when first seen at 1 (it is bought with 1).
+class MidasChargedMonitor(TargetedMonitor):
+    """Fires when Midas reaches exactly 1 charge, including when first seen at 1 (it is bought with 1).
 
     Assumes charges never jump 2 -> 0 (would be a game bug).
     """
     for_type = MonitorType.MIDAS
     for_event = "CHARGED"
+    wanted_charges: ClassVar[int] = 1  # the charge count this event is about
+
+    def __init__(self, rule: Rule, bus: EventBus) -> None:
+        super().__init__(rule, bus)
+        self._prev_charges: int | None = None  # None while there is no Midas
 
     def evaluate(self, snap: StateSnapshot) -> None:
         items = snap.items
         if items is None:
             return
         curr = items.find(self._target)
-        if isinstance(curr, MultiChargeItem) and curr.charges == 1:
-            if not self._active:
-                self._fire()
-        else:
-            self._end()
+        charges = curr.charges if isinstance(curr, MultiChargeItem) else None
+        if charges == self.wanted_charges and self._prev_charges != self.wanted_charges:
+            self._fire()
+        self._prev_charges = charges
+
+    @final
+    def on_clear(self) -> None:
+        self._prev_charges = None
 
 
-class MidasOverchargedMonitor(TargetedStatefulMonitor):
-    """Active while Midas has 2 charges."""
-    for_type = MonitorType.MIDAS
+class MidasOverchargedMonitor(MidasChargedMonitor):
+    """Fires when Midas reaches 2 charges."""
     for_event = "OVERCHARGED"
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        curr = items.find(self._target)
-        if isinstance(curr, MultiChargeItem) and curr.charges == 2:
-            if not self._active:
-                self._fire()
-        else:
-            self._end()
+    wanted_charges = 2
 
 
 class BlinkCooldownStartedMonitor(CooldownStartedMonitor):
@@ -225,55 +218,6 @@ class WardCooldownStartedMonitor(CooldownStartedMonitor):
 
     def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
         return self._prev_cooldown == 0 and cooldown > 0
-
-
-# GSI does not report the BKB buff, so approximate it as the first N seconds of the cooldown.
-BKB_BUFF_SECONDS = 10
-
-
-class BkbCooldownStartedMonitor(CooldownStartedMonitor):
-    """Active for the BKB buff window after use, not the whole cooldown.
-
-    Why its own class: the generic monitor stays active for the whole cooldown, so a BKB light
-    would outlast the buff by a minute. It also counts a refresh + reuse within one update as a use.
-
-    Since the incoming data does not contain buff info,
-    The buff window is measured on the item's own cooldown (which counts down in game
-    time, so pausing is respected) and ends early if the item is lost.
-    """
-    for_target = ("item_black_king_bar",)
-
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._start_cooldown: int = 0
-
-    def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        # Any jump up to a full cooldown is a new use, including a refresh + reuse
-        # landing in one update (cooldown never read as 0). While the window is
-        # running this restarts it.
-        return self._prev_cooldown is not None and cooldown > self._prev_cooldown and _just_used(curr, cooldown)
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        curr = items.find(self._target)
-        cooldown = _get_cooldown(curr)
-        if cooldown is None:
-            self._prev_cooldown = None
-            self._end()
-            return
-        assert isinstance(curr, (NoChargeItem, SingleChargeItem, MultiChargeItem))
-        if self._started(curr, cooldown):
-            self._start_cooldown = cooldown
-            self._fire()
-        elif self._active and (cooldown == 0 or self._start_cooldown - cooldown >= BKB_BUFF_SECONDS):
-            self._end()
-        self._prev_cooldown = cooldown
-
-    def clear(self) -> None:
-        super().clear()
-        self._start_cooldown = 0
 
 
 def _just_used(item: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:

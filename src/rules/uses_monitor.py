@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, final
 
-from src.rules.bus import Event, EventBus, EventPayload, EventType
+from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.config import Rule
-from src.rules.monitor_base import Monitor, StateSnapshot
+from src.rules.monitor_base import MonitorBase, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 from src.state.abilities import Abilities
 from src.state.items import MultiChargeItem, NoChargeItem, SingleChargeItem
@@ -36,11 +36,11 @@ def uses_rule() -> Rule:
     return Rule.model_construct(id=USES_KEY, monitor=UsesMonitorConfig(), actions=[])
 
 
-class UsesMonitor(Monitor):
+class UsesMonitor(MonitorBase):
     """Publishes a `Use` event every time any spell or item is used, for the stats.
 
     A use is what an `ability` / `item` COOLDOWN_STARTED rule on it would fire for: one of
-    those monitors (the same classes, so Blink, BKB, wards, Charge of Darkness and Invoker
+    those monitors (the same classes, so Blink, wards, Charge of Darkness and Invoker
     are handled alike) is built for every non-passive ability and cooldown item seen this
     match, on a private bus. Items without a cooldown (Tango, Salve) are not seen.
     """
@@ -66,9 +66,10 @@ class UsesMonitor(Monitor):
         for kind, name in self._used:
             self._bus.emit(self._event_key, Use(kind, name, hero))
 
-    def clear(self) -> None:
+    @final
+    def on_clear(self) -> None:
         self._casts = EventBus()  # the per-target monitors publish here
-        self._monitors: dict[str, Monitor] = {}
+        self._monitors: dict[str, MonitorBase] = {}
         self._used: list[tuple[str, str]] = []
         self._seen_a_frame = False
 
@@ -79,13 +80,13 @@ class UsesMonitor(Monitor):
             return
         # The rule monitors take a Rule and read their target from it, so build the same rule an
         # `ability` / `item` COOLDOWN_STARTED trigger would have (no actions, never saved). build()
-        # picks the class for the target (Blink, BKB, wards, Charge of Darkness get their own).
+        # picks the class for the target (Blink, wards, Charge of Darkness get their own).
         rule = Rule.model_validate({
             "id": key,
             "monitor": {"type": kind, "target": name, "event": "COOLDOWN_STARTED"},
             "actions": [],
         })
-        # It publishes on the private bus, so its casts reach only _on_cast, never sounds or lights
+        # It publishes on the private bus, so its casts reach only _on_cast, never sounds or webhooks
         monitor = rule.monitor.build(self._casts, rule)
         if self._seen_a_frame:
             # Appeared mid-match (bought, or invoked): first show it a frame without it, as if it
@@ -98,7 +99,7 @@ class UsesMonitor(Monitor):
     def _on_cast(self, event: Event) -> None:
         """A cast monitor fired: note the cast. Initial events are a first look at a cooldown
         already running, not a cast."""
-        if event.type is EventType.STARTED and not event.initial:
+        if not event.initial:
             kind, name = event.key.split(":", 1)
             self._used.append((kind, name))
 

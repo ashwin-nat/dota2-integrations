@@ -4,14 +4,8 @@ import logging
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 
 logger = logging.getLogger(__name__)
-
-
-class EventType(StrEnum):
-    STARTED = "started"  # the state began, or a one-off event happened
-    ENDED = "ended"      # the state ended (only for stateful monitors)
 
 
 @dataclass(frozen=True)
@@ -21,8 +15,8 @@ class EventPayload:
 
 @dataclass(frozen=True)
 class Event:
+    """Something happened: a rule's trigger, or a game event (chat, game ended, stats)."""
     key: str
-    type: EventType
     game_time: int | None
     clock_time: int | None
     payload: EventPayload | None = None  # parsed data for events that carry some (e.g. a chat message)
@@ -34,7 +28,7 @@ Handler = Callable[[Event], None]  # plain function: must not block or await
 
 
 class EventBus:
-    """Synchronous topic router. Knows nothing about actions, lights or queues."""
+    """Synchronous topic router. Knows nothing about actions or queues."""
 
     def __init__(self, history_size: int = 0) -> None:
         """`history_size` > 0 keeps that many recent events for debugging (--debug); 0 keeps none."""
@@ -60,15 +54,8 @@ class EventBus:
             self._persistent.setdefault(key, []).append(handler)
 
     def emit(self, key: str, payload: EventPayload | None = None) -> None:
-        """Publish a STARTED event: the state began, or a one-off event happened."""
-        self._publish(key, EventType.STARTED, payload)
-
-    def retract(self, key: str) -> None:
-        """Publish an ENDED event: the state signalled by an earlier emit has ended."""
-        self._publish(key, EventType.ENDED)
-
-    def _publish(self, key: str, type_: EventType, payload: EventPayload | None = None) -> None:
-        event = Event(key, type_, self.game_time, self.clock_time, payload, self.initial, self.match_id)
+        """Publish an event to the key's handlers, in subscription order."""
+        event = Event(key, self.game_time, self.clock_time, payload, self.initial, self.match_id)
         self.published += 1
         if self.history is not None:
             self.history.append(event)
@@ -80,4 +67,4 @@ class EventBus:
                 handler(event)
             except Exception:
                 # One broken executor must not stop the others or break the tick
-                logger.exception(f"Handler failed for {type_} event {key!r}")
+                logger.exception(f"Handler failed for event {key!r}")

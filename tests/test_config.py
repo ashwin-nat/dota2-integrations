@@ -1,14 +1,17 @@
+import json
+
 import pytest
 from pydantic import ValidationError
 
-from src.rules.config import Rule, RulesConfig, drop_sound
+from src.rules.config import Rule, RulesConfig, drop_sound, sound_only
+from tests.helpers import sound
 
 
 def _rule(rule_id, event="COOLDOWN_READY", target="item_bkb"):
     return {
         "id": rule_id,
         "monitor": {"type": "item", "target": target, "event": event},
-        "actions": [{"type": "light", "r": 1, "g": 2, "b": 3, "priority": hash(rule_id) % 1000 + 1}],
+        "actions": [_hook()],
     }
 
 
@@ -24,26 +27,6 @@ def test_same_trigger_in_two_rules_is_accepted():
 
 def test_distinct_rules_accepted():
     RulesConfig.model_validate({"rules": [_rule("a"), _rule("b", event="ITEM_LOST")]})
-
-
-def test_map_rule_must_not_have_light_priority():
-    rule = {
-        "id": "day",
-        "monitor": {"type": "map", "event": "DAYTIME_STARTED"},
-        "actions": [{"type": "light", "r": 1, "g": 2, "b": 3, "priority": 4}],
-    }
-    with pytest.raises(ValidationError, match="priority cannot be set on map monitors"):
-        RulesConfig.model_validate({"rules": [rule]})
-
-
-def test_non_map_rule_requires_light_priority():
-    rule = {
-        "id": "bkb",
-        "monitor": {"type": "item", "target": "item_bkb", "event": "COOLDOWN_READY"},
-        "actions": [{"type": "light", "r": 1, "g": 2, "b": 3}],
-    }
-    with pytest.raises(ValidationError, match="requires a priority"):
-        RulesConfig.model_validate({"rules": [rule]})
 
 
 def test_unknown_monitor_type_rejected():
@@ -82,8 +65,7 @@ def test_two_actions_of_one_type_rejected():
 
 
 def test_one_action_of_each_type_accepted():
-    light = {"type": "light", "r": 1, "g": 2, "b": 3, "priority": 1}
-    RulesConfig.model_validate(_with_actions(light, _hook()))
+    RulesConfig.model_validate(_with_actions(sound(), _hook()), context={"allow_missing_sounds": True})
 
 
 def test_webhook_several_endpoints_validated_each():
@@ -115,3 +97,44 @@ def test_saving_stamps_only_new_and_changed_rules():
         "untimed": None,
         "Friend/new": "2026-12-11T00:00:00+00:00",
     }
+
+
+_LIGHT = {"type": "light", "r": 1, "g": 2, "b": 3, "priority": 1}
+
+
+def test_load_removes_lights_once_and_keeps_a_backup(tmp_path):
+    path = tmp_path / "rules.json"
+    old = {
+        "rules": [
+            {"id": "light_only", "monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [_LIGHT]},
+            {"id": "both", "monitor": {"type": "hero", "event": "HERO_RESPAWNED"}, "actions": [sound(), _LIGHT]},
+            {"id": "empty", "monitor": {"type": "midas", "event": "CHARGED"}, "actions": []},
+            {"id": "baseline", "monitor": {"type": "map", "event": "DAYTIME_STARTED"},
+             "actions": [{"type": "reset_light"}, _hook()]},
+        ],
+        "sound": {"volume": 50},
+        "lighting": {"enabled": True, "vendor": "tapo"},
+    }
+    path.write_text(json.dumps(old))
+    original = path.read_bytes()
+
+    config = RulesConfig.load(path, allow_missing_sounds=True)
+    assert [r.id for r in config.rules] == ["both", "empty", "baseline"]
+    assert [[a.type for a in r.actions] for r in config.rules] == [["play_sound"], [], ["webhook"]]
+    saved = json.loads(path.read_text())
+    assert "lighting" not in saved and [r["id"] for r in saved["rules"]] == ["both", "empty", "baseline"]
+    (backup,) = tmp_path.glob("rules.backup-*.json")
+    assert backup.read_bytes() == original
+
+    # The second load finds nothing to remove
+    RulesConfig.load(path, allow_missing_sounds=True)
+    assert len(list(tmp_path.glob("rules.backup-*.json"))) == 1
+
+
+def test_sound_only_drops_webhooks_lights_and_rules_left_empty():
+    rules = [
+        {"id": "a", "monitor": {}, "actions": [sound(), _hook(), _LIGHT]},
+        {"id": "b", "monitor": {}, "actions": [_LIGHT]},
+        {"id": "c", "monitor": {}, "actions": [_hook()]},
+    ]
+    assert sound_only(rules) == [{"id": "a", "monitor": {}, "actions": [sound()]}]

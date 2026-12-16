@@ -81,7 +81,7 @@ Keep the file's two-space indentation and its trailing newline. The file is un-i
 1. `uv run pytest` (the file test runs with the suite; it checks fields, not icons).
 2. **`uv run python tools/check_buff_icons.py` must print `all icons load` and exit 0.** It builds every entry's icon URL the way `app.js` does and fails on anything but a 200 image. A `FAIL` line is a blocker: fix the icon (step 3) and run it again. Don't hand off with a failing icon, and don't skip this because the curl in step 3 passed. It checks the whole file, so it also catches older entries whose image Valve has since removed. It needs the network; if it can't reach the CDN, say so in the hand-off rather than calling the icons checked.
 3. Open the editor (`uv run python -m src.main --no-browser`, volume 0, `/ui`), go to Permanent buffs, and confirm the new icon shows (not a broken image), its tooltip, and the tabs: one for `monotonic`, two for `bidirectional`.
-4. Optionally prove the trigger against the recording: add a rule with a harmless light action (rules with no enabled actions are skipped) and replay it with the `dota-replay` skill, then compare the fired rows in `logs/dota2-integrations.log` with the `frames.py` table.
+4. Optionally prove the trigger against the recording: add a rule with a sound action and set `sound.volume` to 0 (rules with no enabled actions are skipped) and replay it with the `dota-replay` skill, then compare the fired rows in `logs/dota2-integrations.log` with the `frames.py` table.
 
 If a buff misbehaves in a way a generic stack counter can't handle, don't special-case it in the data file; that is a `dota-monitor` change (and a "Why its own class:" note).
 

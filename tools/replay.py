@@ -175,7 +175,7 @@ class Stepper:
             print("(app was not started with --debug: rule events won't be shown)")
         new = min(events["published"] - self._published, len(events["recent"]))
         self._last_events = [
-            f"  FIRED {e['type']} {e['key']} (clock {e['clock_time']})"
+            f"  FIRED {e['key']} (clock {e['clock_time']})"
             for e in (events["recent"][-new:] if new > 0 else [])
         ]
         self._published = events["published"]

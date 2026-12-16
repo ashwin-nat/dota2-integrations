@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 
 from src.rules.actions import ActionBinding, SoundExecutor
-from src.rules.bus import Event, EventBus, EventType
+from src.rules.bus import Event, EventBus
 from src.rules.config import ActionType
 from src.rules.monitor_config import MonitorType
+from tests.helpers import sound
 from tests.test_game_state import _state, _update
 
 
@@ -15,7 +16,7 @@ def _capture(state):
 
 
 def test_first_update_events_are_initial_and_later_ones_are_not():
-    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [{"type": "light", "r": 1, "g": 2, "b": 3}]}])
+    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
     events = _capture(state)
     _update(state, "GAME_IN_PROGRESS", 10)  # first look: day already true
     assert [e.initial for e in events] == [True]
@@ -26,7 +27,7 @@ def test_first_update_events_are_initial_and_later_ones_are_not():
 
 
 def test_a_match_change_makes_the_next_first_look_initial_again():
-    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [{"type": "light", "r": 1, "g": 2, "b": 3}]}])
+    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
     events = _capture(state)
     _update(state, "GAME_IN_PROGRESS", 10, matchid="1")
     _update(state, "GAME_IN_PROGRESS", 10, matchid="2")
@@ -34,7 +35,7 @@ def test_a_match_change_makes_the_next_first_look_initial_again():
 
 
 def test_the_initial_flag_does_not_leak_to_events_outside_a_first_update():
-    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [{"type": "light", "r": 1, "g": 2, "b": 3}]}])
+    state, _ = _state([{"id": "m", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
     _update(state, "GAME_IN_PROGRESS", 10)
     assert state._bus.initial is False
 
@@ -42,9 +43,9 @@ def test_the_initial_flag_does_not_leak_to_events_outside_a_first_update():
 def test_sound_executor_skips_initial_events_only():
     executor = SoundExecutor(sound=None, bus=EventBus())
     executor.register("r", ActionBinding("r", MonitorType.MAP, "DAYTIME_STARTED", SimpleNamespace(type=ActionType.PLAY_SOUND)))
-    executor.on_event(Event("r", EventType.STARTED, 0, 0, initial=True))
+    executor.on_event(Event("r", 0, 0, initial=True))
     assert executor._queue.qsize() == 0
-    executor.on_event(Event("r", EventType.STARTED, 0, 0))
+    executor.on_event(Event("r", 0, 0))
     assert executor._queue.qsize() == 1
 
 
@@ -56,7 +57,7 @@ def _blink(present):
 
 def test_item_already_owned_on_first_look_is_initial_but_a_later_purchase_is_not():
     rule = {"id": "m", "monitor": {"type": "blink", "event": "ITEM_ACQUIRED"},
-            "actions": [{"type": "light", "r": 1, "g": 2, "b": 3, "priority": 1}]}
+            "actions": [sound()]}
 
     # Joined mid-game already holding Blink: the first look reports it, no sound
     state, _ = _state([rule])
