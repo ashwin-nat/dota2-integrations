@@ -102,7 +102,9 @@ def test_saving_stamps_only_new_and_changed_rules():
 _LIGHT = {"type": "light", "r": 1, "g": 2, "b": 3, "priority": 1}
 
 
-def test_load_removes_lights_once_and_keeps_a_backup(tmp_path):
+def test_startup_strips_lights_once_and_keeps_a_backup(tmp_path):
+    from src.main import _strip_lights
+
     path = tmp_path / "rules.json"
     old = {
         "rules": [
@@ -118,16 +120,16 @@ def test_load_removes_lights_once_and_keeps_a_backup(tmp_path):
     path.write_text(json.dumps(old))
     original = path.read_bytes()
 
-    config = RulesConfig.load(path, allow_missing_sounds=True)
-    assert [r.id for r in config.rules] == ["both", "empty", "baseline"]
-    assert [[a.type for a in r.actions] for r in config.rules] == [["play_sound"], [], ["webhook"]]
+    _strip_lights(path)
     saved = json.loads(path.read_text())
     assert "lighting" not in saved and [r["id"] for r in saved["rules"]] == ["both", "empty", "baseline"]
     (backup,) = tmp_path.glob("rules.backup-*.json")
     assert backup.read_bytes() == original
+    config = RulesConfig.load(path, allow_missing_sounds=True)
+    assert [[a.type for a in r.actions] for r in config.rules] == [["play_sound"], [], ["webhook"]]
 
-    # The second load finds nothing to remove
-    RulesConfig.load(path, allow_missing_sounds=True)
+    # The next start finds nothing to strip
+    _strip_lights(path)
     assert len(list(tmp_path.glob("rules.backup-*.json"))) == 1
 
 

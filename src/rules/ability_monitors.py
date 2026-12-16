@@ -133,10 +133,11 @@ class AbilityCooldownStartedMonitor(TargetedMonitor):
 class RestartingCooldownStartedMonitor(AbilityCooldownStartedMonitor):
     """Abilities whose cooldown restarts when their effect ends: fire once, when cast.
 
-    Why its own class: the game starts the cooldown on the cast and starts it again when the
-    effect ends, so the generic monitor (any rise is a cast) fires twice. Here only a jump from
-    "ready" (cooldown 0) counts as a cast. The ability keeps its name in its slot through the
-    restart, so the transform handling never sees it.
+    Why its own class: the game restarts the cooldown when the effect ends, which the generic
+    monitor (any rise is a cast) reads as a second cast.
+
+    Here only a jump from "ready" (cooldown 0) counts as a cast. The ability keeps its name in its
+    slot through the restart, so the transform handling never sees it.
 
     - Charge of Darkness restarts when Spirit Breaker reaches the target (16 -> 22 in the long
       charge in recordings/charge_trigger_twice_bug.jsonl). On a short charge the second start

@@ -237,6 +237,37 @@ APP_DIR_NAME = "Soundbo"
 OLD_APP_DIR_NAME = "dota2-integrations"
 
 
+def _strip_lights(path: Path) -> None:
+    """TEMPORARY: remove light actions, and the rules left with none, from a rules.json made before
+    lights were removed, after keeping a copy of it. Delete once every friend has run this version.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return  # no file, or not JSON: RulesConfig.load deals with it
+    if not isinstance(data, dict):
+        return
+    stripped = {k: v for k, v in data.items() if k not in ("lighting", "map_colours")}
+    rules, dropped = [], 0
+    for rule in data.get("rules", []):
+        actions = [a for a in rule.get("actions", []) if a.get("type") not in ("light", "reset_light")]
+        if len(actions) == len(rule.get("actions", [])):
+            rules.append(rule)
+        elif actions:
+            rules.append({**rule, "actions": actions})
+        else:
+            dropped += 1
+    if "rules" in data:
+        stripped["rules"] = rules
+    if stripped == data:
+        return
+    backup = path.with_name(f"{path.stem}.backup-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+    backup.write_bytes(path.read_bytes())
+    path.write_text(json.dumps(stripped, indent=4), encoding="utf-8")
+    logger.warning(f"Lights are no longer supported: removed them from {path.name}, "
+                   f"with {dropped} rule(s) that only set a light (the old file is {backup.name})")
+
+
 def _enter_app_dir() -> None:
     """Keep rules.json, sounds, configs and logs in the user's app data folder in the packaged app.
 
@@ -308,6 +339,7 @@ if __name__ == "__main__":
                         help="show a menu bar / tray icon (default in the packaged app)")
     args = parser.parse_args()
     setup_logging()
+    _strip_lights(RULES_PATH)  # TEMPORARY, see its docstring
     try:
         if args.tray:
             _run_with_tray(args.record, args.debug, args.dump_filter)

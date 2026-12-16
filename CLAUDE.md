@@ -181,7 +181,7 @@ A rule holds at most one action of each type (`Rule.one_action_per_type`): sever
 }
 ```
 
-Lights were removed (2026-12). A file from before still has `light` / `reset_light` actions and `lighting` / `map_colours` keys; `RulesConfig.load` cleans it once (`without_removed_actions`): it drops those actions, the rules left with no action and the keys, after copying the old file to `rules.backup-<time>.json`. Rules from other people (friends' files, packs, the library) are reduced to their sound actions with `sound_only`.
+Lights were removed (2026-12). A file from before still has `light` / `reset_light` actions and `lighting` / `map_colours` keys; `_strip_lights` in `main.py` (temporary, run at startup before anything else) cleans it once: it drops those actions, the rules left with no action and the keys, after copying the old file to `rules.backup-<time>.json`. `RulesConfig.load` knows nothing about lights. Rules from other people (friends' files, packs, the library) are reduced to their sound actions with `sound_only`.
 
 Ability monitors follow an ability that transforms in place (Centaur's `centaur_work_horse` becomes `centaur_mount` in the same slot while active): they remember the target's slot, and the target's name vanishing from a slot while it was ready counts as the cooldown starting (fired once; the later revert does not fire again). That only counts when exactly one new name appeared that frame and it was not in any slot the frame before, so Invoker's rolling slot shifts and Kez's/Largo's stance switches (several slots renamed at once) do not fire.
 

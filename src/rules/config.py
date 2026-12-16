@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Union
@@ -26,11 +25,6 @@ logger = logging.getLogger(__name__)
 class ActionType(StrEnum):
     PLAY_SOUND  = "play_sound"
     WEBHOOK     = "webhook"
-
-
-# Action types that were removed. rules.json files from before may still have them;
-# RulesConfig.load drops them (see without_removed_actions).
-REMOVED_ACTION_TYPES = ("light", "reset_light")
 
 
 # --- Sound config ---
@@ -131,33 +125,6 @@ def sound_refs(action: dict) -> list[str]:
     if action.get("type") != ActionType.PLAY_SOUND:
         return []
     return [c["file"] for c in action.get("clips", []) if c.get("file")]
-
-
-def without_removed_actions(data: dict) -> tuple[dict, str]:
-    """Drop removed action types (lights) from raw rules.json data, and the rules left with no action.
-
-    Returns the cleaned data and a description of what was removed ("" if nothing was).
-    """
-    if not isinstance(data, dict):
-        return data, ""  # not a valid rules.json; validation reports it
-    data = dict(data)
-    removed: list[str] = []
-    for key in ("lighting", "map_colours"):
-        if data.pop(key, None) is not None:
-            removed.append(f"the {key!r} settings")
-    kept, actions, dropped = [], 0, 0
-    for rule in data.get("rules", []):
-        old = rule.get("actions", []) if isinstance(rule, dict) else []
-        new = [a for a in old if not (isinstance(a, dict) and a.get("type") in REMOVED_ACTION_TYPES)]
-        actions += len(old) - len(new)
-        if old and not new:
-            dropped += 1  # it only set a light
-            continue
-        kept.append({**rule, "actions": new} if len(new) != len(old) else rule)
-    if actions:
-        removed.insert(0, f"{actions} light action(s)" + (f" and {dropped} rule(s) that only had one" if dropped else ""))
-        data["rules"] = kept
-    return data, ", ".join(removed)
 
 
 def sound_only(rules: list) -> list:
@@ -276,18 +243,13 @@ class RulesConfig(BaseModel):
             path.write_text(config.model_dump_json(indent=4))
             return config
         raw = path.read_text(encoding="utf-8")
-        data, removed = without_removed_actions(json.loads(raw))
-        if removed:
-            # Once, for a file from before lights were removed: keep the old file, then rewrite it below
-            backup = path.with_name(f"{path.stem}.backup-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
-            backup.write_bytes(path.read_bytes())
-            logger.warning(f"Lights are no longer supported: removed {removed} from {path.name} (the old file is {backup.name})")
+        data = json.loads(raw)
         config = cls.model_validate(data, context={"allow_missing_sounds": allow_missing_sounds})
         if allow_missing_sounds and (missing := config.missing_sounds()):
             shown = ", ".join(f"{file} ({rule})" for rule, file in missing[:10])
             more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
             logger.warning(f"{len(missing)} sound file(s) not found; those sounds won't play until they're back: {shown}{more}")
         dumped = config.model_dump()
-        if removed or dumped != data:
+        if dumped != data:
             path.write_text(json.dumps(dumped, indent=4))
         return config
