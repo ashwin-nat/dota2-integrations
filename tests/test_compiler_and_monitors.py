@@ -597,7 +597,7 @@ def test_ward_fires_again_for_the_next_use():
 
 def test_parse_hero_reads_permanent_buffs_stack_counts():
     from src.state.hero import parse_hero
-    base = {"facet": 1, "id": 1, "name": "npc_dota_hero_muerta"}
+    base = {"id": 1, "name": "npc_dota_hero_muerta"}
     assert parse_hero(base).permanent_buffs == {}
     raw = {**base, "permanent_buffs": {_MUERTA: {"stack_count": 3}, "modifier_item_aghanims_shard": {"stack_count": 0}}}
     assert parse_hero(raw).permanent_buffs == {_MUERTA: 3, "modifier_item_aghanims_shard": 0}

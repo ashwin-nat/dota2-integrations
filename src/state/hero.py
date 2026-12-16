@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class HeroState:
-    facet: int
     id: int
     name: str
     # Fields below are absent during pick phase
@@ -59,7 +58,6 @@ def _parse_buffs(raw: object) -> dict[str, int]:
 def parse_hero(data: dict) -> HeroState:
     g = data.get
     return HeroState(
-        facet=data["facet"],
         id=data["id"],
         name=data["name"],
         xpos=g("xpos"),
