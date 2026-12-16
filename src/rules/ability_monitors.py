@@ -113,6 +113,11 @@ class AbilityCooldownStartedMonitor(TargetedMonitor, EdgeMonitor):
         Limit: invoking a spell, casting it and invoking another, all between two updates, pushes
         the replaced spell out too and reads as a transform changing back, so it doesn't fire.
         Not seen in a game; updates come 0.4 to 1.1 s apart.
+        Limit: an ability cast and then hidden by a stance switch before the next update is
+        missed. Frog Stomp cast just before Amphibian Rhapsody (recordings/largo_evict_bug.jsonl
+        frames 12-16) is never seen on cooldown, and comes back two seconds into it (13/15), which
+        looks like a cast from earlier. Telling them apart needs the ability as it was when it was
+        last visible, older than the previous update; accepted as a drop.
         """
         if new.level == 0 or isinstance(new, ChargeAbility):
             return False
