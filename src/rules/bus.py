@@ -20,7 +20,6 @@ class Event:
     game_time: int | None
     clock_time: int | None
     payload: EventPayload | None = None  # parsed data for events that carry some (e.g. a chat message)
-    initial: bool = False  # from a monitor's first update, so the state was already true; nothing just happened
     match_id: str | None = None  # the match being played when it was published
 
 
@@ -38,7 +37,6 @@ class EventBus:
         self.game_time: int | None = None
         self.clock_time: int | None = None  # negative before the horn
         self.match_id: str | None = None
-        self.initial = False  # set by Monitor.run while a monitor handles its first update
         self.published = 0  # total events published
         self.history: deque[Event] | None = deque(maxlen=history_size) if history_size > 0 else None
 
@@ -55,7 +53,7 @@ class EventBus:
 
     def emit(self, key: str, payload: EventPayload | None = None) -> None:
         """Publish an event to the key's handlers, in subscription order."""
-        event = Event(key, self.game_time, self.clock_time, payload, self.initial, self.match_id)
+        event = Event(key, self.game_time, self.clock_time, payload, self.match_id)
         self.published += 1
         if self.history is not None:
             self.history.append(event)

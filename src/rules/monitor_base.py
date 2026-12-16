@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, final
 
 from src.rules.monitor_config import MonitorConfig, MonitorType
@@ -13,7 +14,6 @@ if TYPE_CHECKING:
     from src.state.hero import HeroState
     from src.state.items import Items
     from src.state.map import MapState
-    from src.state.player import PlayerState
 
 
 @dataclass(frozen=True)
@@ -24,71 +24,121 @@ class StateSnapshot:
     if the part it needs is missing.
     """
     items: Items | None
-    prev_items: Items | None
     abilities: Abilities | None
     hero: HeroState | None
-    player: PlayerState | None
     map: MapState | None
 
 
-class MonitorBase(ABC):
-    """Watches the game snapshot and publishes an event on the bus when its trigger happens.
+class EdgeMonitor(ABC):
+    """Watches the game and publishes its rule's event on the bus when the trigger happens between
+    two updates (`should_fire(prev, curr)`). The lowest base of every monitor.
 
-    Every event is a moment: a sound plays once. Nothing is sent when a state ends.
+    Every event is a moment: a sound plays once. Nothing is sent when a state ends. A monitor
+    remembers nothing: `GameState` passes the update before, and with none (startup, a new match)
+    nothing fires, so a state that is already true (starting items, day) is never announced.
     """
 
     type: MonitorType  # set by MonitorConfig.build; used for logs and the startup counts
-    # Also evaluated during pre-game (clock -1:30 to the horn). Only monitors that read just the map clock.
+    # Also run during pre-game (clock -1:30 to the horn). Only monitors that read just the map clock.
     runs_before_horn: bool = False
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
-        self._rule = rule
         self._event_key = rule.id  # the bus key this monitor publishes under
         self._bus = bus
-        self._seen_update = False
-
-    def run(self, snap: StateSnapshot) -> None:
-        """Evaluate one update. Events published during a monitor's first update since start or
-        `reset()` are marked initial: the state was unknown before, so they report what is already
-        true (starting items, day/night), not something that happened. Sounds skip them."""
-        self._bus.initial = not self._seen_update
-        self._seen_update = True
-        try:
-            self.evaluate(snap)
-        finally:
-            self._bus.initial = False
-
-    def reset(self) -> None:
-        """Clear per-match state and forget that an update was seen (on a match change)."""
-        self._seen_update = False
-        self.clear()
-
-    @abstractmethod
-    def evaluate(self, snap: StateSnapshot) -> None:
-        """Look at one update and emit an event if the trigger happened."""
 
     @final
-    def clear(self) -> None:
-        """Reset per-match state (called on a match change). Override `on_clear`, not this."""
-        self.on_clear()
+    def run(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
+        """Look at one update and the one before it (None at the start of a match); publish the
+        rule's event if the trigger happened."""
+        if prev is None:
+            return
+        if self.should_fire(prev, curr):
+            self._bus.emit(self._event_key)
 
-    def on_clear(self) -> None:
-        """Reset the monitor's own per-match state; override it if the monitor keeps any. No-op by default."""
-        return
+    @abstractmethod
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        """Did the trigger happen between these two updates? False if a part it needs is missing from either."""
 
-    def _fire(self) -> None:
-        """Publish this rule's event: its actions run."""
-        self._bus.emit(self._event_key)
+    # Helpers for `should_fire`: one part of both updates, or (None, None) if either update lacks it
+    # (nothing can be compared then).
+
+    @final
+    @staticmethod
+    def _heroes(prev: StateSnapshot, curr: StateSnapshot) -> tuple[HeroState, HeroState] | tuple[None, None]:
+        if prev.hero is None or curr.hero is None:
+            return None, None
+        return prev.hero, curr.hero
+
+    @final
+    @staticmethod
+    def _maps(prev: StateSnapshot, curr: StateSnapshot) -> tuple[MapState, MapState] | tuple[None, None]:
+        if prev.map is None or curr.map is None:
+            return None, None
+        return prev.map, curr.map
+
+    @final
+    @staticmethod
+    def _items(prev: StateSnapshot, curr: StateSnapshot) -> tuple[Items, Items] | tuple[None, None]:
+        if prev.items is None or curr.items is None:
+            return None, None
+        return prev.items, curr.items
+
+    @final
+    @staticmethod
+    def _abilities(prev: StateSnapshot, curr: StateSnapshot) -> tuple[Abilities, Abilities] | tuple[None, None]:
+        if prev.abilities is None or curr.abilities is None:
+            return None, None
+        return prev.abilities, curr.abilities
 
 
-class TargetedMonitor(MonitorBase):
+class Edge(Enum):
+    """Which change of a level monitor's signal is its trigger."""
+    RISING = "rising"    # false -> true (item bought, day starts, hero respawns)
+    FALLING = "falling"  # true -> false (item lost, night starts, hero killed)
+
+
+class LevelMonitor(EdgeMonitor):
+    """An edge monitor whose trigger is one edge of a true/false signal from the game (the item is
+    held, it is daytime, the hero is alive). It reads the signal in one update (`get_level`) and
+    fires when it changes in the direction of `edge`, so a pair of events (item acquired / lost,
+    day / night, respawned / killed) share one signal and differ only in the edge.
+
+    Monitors whose trigger is not a change of a signal (a number rising, a timer, a cooldown
+    starting) are plain EdgeMonitors and have no level.
+    """
+
+    # Set by every subclass: a class field when it is fixed (ItemLostMonitor), or in __init__ when
+    # it depends on the rule (MapMonitor: day or night)
+    edge: Edge
+
+    @abstractmethod
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """The signal in this update, whatever happened before. None if the update lacks the part
+        it needs."""
+
+    @final
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        was_true = self.get_level(prev)
+        is_true = self.get_level(curr)
+        # Only a change between two known values counts; None means we couldn't tell
+        if was_true is None or is_true is None:
+            return False
+        if self.edge is Edge.RISING:
+            return not was_true and is_true
+        return was_true and not is_true
+
+
+class TargetedMonitor(EdgeMonitor):
     """A monitor that watches one named target (an item or ability name).
+
+    Combine it with the base for the kind of trigger: `LevelMonitor` for an edge of a true/false
+    signal, `EdgeMonitor` for any other change. It adds the target and the lookup below.
 
     The target comes from the rule's monitor config (`target`). Its configs have several
     events, so every subclass says which one it handles, and the config finds it with
     `monitor_class`:
 
-        class CooldownReadyMonitor(TargetedMonitor):
+        class CooldownReadyMonitor(TargetedMonitor, LevelMonitor):
             for_type = MonitorType.ITEM
             for_event = "COOLDOWN_READY"
 

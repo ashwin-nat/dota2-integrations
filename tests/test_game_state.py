@@ -19,12 +19,16 @@ def _state(rules):
     return state, Probe(bus, [r.id for r in config.rules])
 
 
-def _update(state, game_state, clock, matchid="1", **extra):
-    state.update({"map": {
+def _map(game_state, clock, matchid="1"):
+    return {
         "name": "start", "matchid": matchid, "game_time": clock + 90, "clock_time": clock, "daytime": True,
         "nightstalker_night": False, "game_state": f"DOTA_GAMERULES_STATE_{game_state}", "paused": False,
         "win_team": "none", "radiant_score": 0, "dire_score": 0, "customgamename": "", "ward_purchase_cooldown": 0,
-    }, **extra})
+    }
+
+
+def _update(state, game_state, clock, matchid="1", **extra):
+    state.update({"map": _map(game_state, clock, matchid), **extra})
 
 
 def test_once_fires_before_the_horn():
@@ -106,3 +110,37 @@ def test_chat_in_hero_selection_carries_its_own_match_and_no_stale_clock():
     _update(state, "HERO_SELECTION", -60, matchid="2", **say)  # the next match: the bus still had match 1's clock
     (chat,) = chats
     assert (chat.match_id, chat.game_time, chat.clock_time) == ("2", None, None)
+
+
+class _Pairs:
+    """Stands in for the compiled rules: records the (prev, curr) clocks of every update the monitors see."""
+
+    def __init__(self):
+        self.seen = []
+
+    def evaluate_all(self, prev, curr):
+        self.seen.append((prev and prev.map.clock_time, curr.map.clock_time))
+
+    evaluate_before_horn = evaluate_all
+
+
+def test_monitors_get_the_previous_update_of_the_same_match():
+    state, _ = _state([])
+    state.set_compiled_rules(pairs := _Pairs())
+    _update(state, "HERO_SELECTION", -60)            # not seen by monitors, and never the previous update
+    _update(state, "PRE_GAME", -2)
+    _update(state, "GAME_IN_PROGRESS", 0)            # the horn: the pre-game update is the previous one
+    _update(state, "GAME_IN_PROGRESS", 1)
+    _update(state, "POST_GAME", 2)                   # ignored: doesn't become the previous update
+    _update(state, "GAME_IN_PROGRESS", 3)
+    _update(state, "GAME_IN_PROGRESS", 4, matchid="2")  # a new match has no previous update
+    _update(state, "GAME_IN_PROGRESS", 5, matchid="2")
+    assert pairs.seen == [(None, -2), (-2, 0), (0, 1), (1, 3), (None, 4), (4, 5)]
+
+
+def test_day_starts_at_the_horn():
+    # Pre-game reports night; the first in-progress update reports day
+    state, probe = _state([{"id": "d", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
+    state.update({"map": {**_map("PRE_GAME", -1), "daytime": False}})
+    state.update({"map": _map("GAME_IN_PROGRESS", 0)})
+    assert probe.count == 1

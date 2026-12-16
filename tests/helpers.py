@@ -14,11 +14,7 @@ def validate_rules(rules):
 
 
 class Probe:
-    """Records the key of every event published under the given keys (rule ids), in order.
-
-    Initial (first-look) events are recorded too: this is about what monitors publish,
-    not about which actions run.
-    """
+    """Records the key of every event published under the given keys (rule ids), in order."""
 
     def __init__(self, bus: EventBus, keys):
         self.keys: list[str] = []
@@ -32,3 +28,14 @@ class Probe:
     def count(self) -> int:
         """How many times the rules fired."""
         return len(self.keys)
+
+
+def feed(compiled, snap) -> None:
+    """Run one update the way GameState does: with the update fed before it (None for the first)."""
+    compiled.evaluate_all(getattr(compiled, "_fed", None), snap)
+    compiled._fed = snap
+
+
+def new_match(compiled) -> None:
+    """Start a new match the way GameState does: the next update has no previous one."""
+    compiled._fed = None

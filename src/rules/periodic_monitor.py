@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Literal, cast, final
 
 from pydantic import Field, model_validator
 
-from src.rules.monitor_base import MonitorBase, StateSnapshot
+from src.rules.monitor_base import Edge, EdgeMonitor, LevelMonitor, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
 if TYPE_CHECKING:
@@ -35,14 +35,14 @@ class PeriodicMonitorConfig(MonitorConfig):
         return PeriodicMonitor(rule, bus)
 
 
-class PeriodicMonitor(MonitorBase):
+class PeriodicMonitor(EdgeMonitor):
     """Fires whenever the game clock passes a time t where t % period == offset % period.
 
     Clock time starts negative (pre-horn) but never goes backwards, so a trigger
     fires when it lies in (previous clock, current clock]. If a gap in updates
     spans several triggers, it fires once. Only triggers within
-    [min_time, max_time] (clock seconds, both optional, inclusive) fire. The first update only records the
-    clock, so joining mid-game does not fire for a past trigger.
+    [min_time, max_time] (clock seconds, both optional, inclusive) fire. Joining mid-game does
+    not fire for a past trigger.
     """
 
     runs_before_horn = True
@@ -54,25 +54,22 @@ class PeriodicMonitor(MonitorBase):
         self._offset = cfg.offset
         self._min_time = cfg.min_time  # triggers before this clock time are skipped
         self._max_time = cfg.max_time  # triggers after this clock time are skipped
-        self._prev_clock: int | None = None
 
-    def evaluate(self, snap: StateSnapshot) -> None:
-        if snap.map is None:
-            return
-        clock = snap.map.clock_time
-        prev, self._prev_clock = self._prev_clock, clock
-        if prev is None:
-            return
+    @final
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        prev_map, curr_map = self._maps(prev, curr)
+        if prev_map is None or curr_map is None:
+            return False
+        clock = curr_map.clock_time
         # Latest trigger at or before `clock`, capped at max_time (Python's % is
         # non-negative for a positive period)
         upper = clock if self._max_time is None else min(clock, self._max_time)
         latest = upper - ((upper - self._offset) % self._period)
-        if latest > prev and (self._min_time is None or latest >= self._min_time):
-            self._bus.emit(self._event_key)
-
-    @final
-    def on_clear(self) -> None:
-        self._prev_clock = None
+        if latest <= prev_map.clock_time:
+            return False  # no trigger since the previous update
+        if self._min_time is not None and latest < self._min_time:
+            return False  # before the first allowed trigger
+        return True
 
 
 class OnceMonitorConfig(MonitorConfig):
@@ -88,28 +85,23 @@ class OnceMonitorConfig(MonitorConfig):
         return OnceMonitor(rule, bus)
 
 
-class OnceMonitor(MonitorBase):
+class OnceMonitor(LevelMonitor):
     """Fires when the game clock passes `time`: time lies in (previous clock, current clock].
 
-    The clock never goes backwards within a match, so this fires at most once. The
-    first update only records the clock, so joining after `time` does not fire.
+    The clock never goes backwards within a match, so this fires at most once. Joining after
+    `time` does not fire.
     """
 
     runs_before_horn = True
+    edge = Edge.RISING
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
         super().__init__(rule, bus)
         self._time = cast("OnceMonitorConfig", rule.monitor).time
-        self._prev_clock: int | None = None
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        if snap.map is None:
-            return
-        clock = snap.map.clock_time
-        prev, self._prev_clock = self._prev_clock, clock
-        if prev is not None and prev < self._time <= clock:
-            self._bus.emit(self._event_key)
 
     @final
-    def on_clear(self) -> None:
-        self._prev_clock = None
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """Has the clock reached `time`?"""
+        if snap.map is None:
+            return None
+        return snap.map.clock_time >= self._time

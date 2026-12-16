@@ -32,13 +32,13 @@ src/
 │   └── http_server.py   # POST / handler, pushes payloads onto an asyncio.Queue
 ├── state/
 │   ├── store.py         # GameState — parses payloads, builds a StateSnapshot, runs the monitors
-│   ├── items.py / abilities.py / map.py / hero.py / player.py   # typed parsers
+│   ├── items.py / abilities.py / map.py / hero.py / player.py   # typed parsers (player.py isn't used yet)
 ├── rules/
 │   ├── config.py        # pydantic models for rules.json (rules, actions, AnyMonitor union)
 │   ├── monitor_config.py  # MonitorType, MonitorConfig base (build)
 │   ├── compiler.py      # compile_rules() -> CompiledRules (one monitor per rule)
 │   ├── bus.py           # EventBus (topic router), Event
-│   ├── monitor_base.py  # StateSnapshot, MonitorBase, TargetedMonitor
+│   ├── monitor_base.py  # StateSnapshot, EdgeMonitor, Edge, LevelMonitor, TargetedMonitor
 │   ├── item_monitors.py / ability_monitors.py / map_monitor.py / hero_monitor.py / periodic_monitor.py
 │   │                    # each holds the monitor's config model and the monitor class
 │   └── actions/         # ActionBinding + SoundExecutor / WebhookExecutor
@@ -54,7 +54,7 @@ Dota 2 ──POST──► http_server ──queue──► ingest task ──�
                                                             │
                                                             ├─ parse items / abilities / map / hero / player
                                                             ├─ bus.game_time / bus.clock_time = ...
-                                                            └─ compiled.evaluate_all(StateSnapshot) ──► bus.emit(key)
+                                                            └─ compiled.evaluate_all(prev, curr) ──► bus.emit(key)
 
 bus.emit(key)    ──► subscribed executors, in order:
                        SoundExecutor    → its queue → worker (burst drop)
@@ -76,7 +76,6 @@ class GameState:
 
     items: Items | None
     map: MapState | None
-    player: PlayerState | None
     hero: HeroState | None
 ```
 
@@ -93,7 +92,7 @@ state     = GameState(compiled, bus)
 
 * Updates without a `map` section, or where `map.game_state` is not `DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`, are ignored, except that `DOTA_GAMERULES_STATE_PRE_GAME` updates run the `periodic` and `once` monitors, so timers can fire before the horn.
 * Otherwise each section is re-parsed and **replaces** the previous value (latest snapshot wins, no merging).
-* A change in `map.matchid` clears all monitor state.
+* Monitors keep no state: each gets the update before (`prev`) and the current one. A change in `map.matchid` drops `prev`, so nothing fires on a match's first update.
 * `update()` is synchronous and must stay CPU-only. Anything I/O-bound (sound, HTTP) goes through the `EventBus` to an executor and runs asynchronously.
 
 ---

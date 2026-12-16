@@ -9,8 +9,8 @@ from typing import Any
 from src.rules.actions import ActionBinding, ActionExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType, Rule
-from src.rules.monitor_base import MonitorBase, StateSnapshot
-from src.rules.uses_monitor import uses_rule
+from src.rules.monitor_base import EdgeMonitor, StateSnapshot
+from src.rules.uses_monitor import UsesMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -18,24 +18,19 @@ logger = logging.getLogger(__name__)
 @dataclass
 class CompiledRules:
     """Every monitor built from rules.json, one per rule, in rule order, then the built-in ones."""
-    monitors: list[MonitorBase] = field(default_factory=list)
-    builtin: list[MonitorBase] = field(default_factory=list)  # not from a rule (the stats' uses monitor)
+    monitors: list[EdgeMonitor] = field(default_factory=list)
+    builtin: list[UsesMonitor] = field(default_factory=list)  # not from a rule (the stats' uses monitor)
 
-    def evaluate_all(self, snap: StateSnapshot) -> None:
-        """Run every monitor against one update."""
+    def evaluate_all(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
+        """Run every monitor against one update and the one before it (None at the start of a match)."""
         for monitor in (*self.monitors, *self.builtin):
-            monitor.run(snap)
+            monitor.run(prev, curr)
 
-    def evaluate_before_horn(self, snap: StateSnapshot) -> None:
+    def evaluate_before_horn(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
         """Run only the monitors that care about the pre-game clock."""
         for monitor in self.monitors:
             if monitor.runs_before_horn:
-                monitor.run(snap)
-
-    def clear_all(self) -> None:
-        """Reset every monitor's per-match state (on a match change)."""
-        for monitor in (*self.monitors, *self.builtin):
-            monitor.reset()
+                monitor.run(prev, curr)
 
     def counts(self) -> dict[str, int]:
         """Number of monitors per monitor type, for the startup log."""
@@ -76,8 +71,7 @@ def compile_rules(
             )
 
     # Built in, for the stats: publishes every spell and item use (no actions, not in rules.json)
-    uses = uses_rule()
-    compiled.builtin.append(uses.monitor.build(bus, uses))
+    compiled.builtin.append(UsesMonitor(bus))
 
     for executor in executors.values():
         for key in executor.keys():

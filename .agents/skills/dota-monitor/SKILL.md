@@ -15,8 +15,8 @@ From the request and the recording, infer these, and list them as assumptions fo
 
 - What the player experiences, in one sentence: "play a sound when X".
 - The exact moment it fires: which change between two updates counts (e.g. "Midas goes to 2 charges", "the cooldown rises"). Every trigger is a moment; nothing happens when a state ends.
-- Which part of the game data it reads: items, abilities, hero, player, map. `StateSnapshot` carries exactly these (`items`, `prev_items`, `abilities`, `hero`, `player`, `map`).
-- What happens when joining a game mid-way (first frame already in the state): fire, or only record. Default to what the nearest existing monitor does.
+- Which part of the game data it reads: items, abilities, hero, map. `StateSnapshot` carries exactly these (`items`, `abilities`, `hero`, `map`). The GSI `player` block (kills, gold, …) has a parser in `player.py` that isn't used yet; a monitor that needs it adds a snapshot field and parses it in `GameState.update`.
+- Nothing to decide for joining a game mid-way: nothing fires without a previous update, so a state already true on the first update is never announced. For a `LevelMonitor`, say what the true/false signal is and which edge (rising or falling) is the trigger.
 
 Ask a question only when the recording cannot answer it (for example, two plausible readings of "used" and the frames fit both).
 
@@ -48,15 +48,15 @@ Go down this list and stop at the first that fits.
 
 | Base | Use when | You write |
 |---|---|---|
-| `MonitorBase` | No named target (`MapMonitor`, `OnceMonitor`, `HeroBoolMonitor`) | `evaluate`, calling `self._fire()` when the trigger happens; `on_clear` if it keeps per-match state (`clear` is final and calls it; don't call `super()` outside `__init__`) |
-| `TargetedMonitor` | Watches one named item or ability (`self._target`) | same; `self._target` comes from `rule.monitor.target`, so `__init__(rule, bus)` |
+| `LevelMonitor` | The trigger is one edge of a true/false signal (`MapMonitor`, `OnceMonitor`, `HeroBoolMonitor`, item acquired / lost) | `get_level(snap) -> bool \| None`: the signal in this update (item held, daytime, alive), not the event's condition; None if the part you need is missing. Plus `edge = Edge.RISING` (false -> true) or `Edge.FALLING` (true -> false), as a class field or in `__init__` when the rule decides it. A pair of events on one signal shares `get_level` and differs only in `edge` (`ItemLostMonitor(ItemAcquiredMonitor)`) |
+| `EdgeMonitor` | Any other change between two updates (`HeroIntMonitor`, `HeroBuffMonitor`, `PeriodicMonitor`) | `should_fire(prev, curr) -> bool`; False if the part you need is missing from either |
+| `TargetedMonitor` + one of the above | Watches one named item or ability (`self._target`): `class CooldownStartedMonitor(TargetedMonitor, EdgeMonitor)` | the method of the base it's combined with; `self._target` comes from `rule.monitor.target`. A target-specific class overrides a hook (`_started`, `_is_cast`), not `should_fire`, and doesn't call `super()` outside `__init__` |
 
 Rules for all of them:
 
-- Return early when the snapshot part you need is `None`, without forgetting the previous values: the next update is compared across the gap. The "missing snapshot part" test enforces that nothing fires.
-- Fire on a change you track yourself (previous cooldown, previous count, seen flag), so the trigger fires once and not on every update while the state lasts.
-- The compiler calls `run(snap)`, which wraps `evaluate` and marks events from a monitor's first update `initial` (sounds skip them). Tests that call `evaluate` directly bypass that; use `run` to test it (see `tests/test_initial_events.py`).
-- Keep per-match memory (previous values, seen flags, slot ids) in `__init__` and reset every bit of it in `on_clear()`. A forgotten field leaks one match into the next.
+- `LevelMonitor` and `EdgeMonitor` keep no state: `GameState` passes the previous update, and `run` calls `should_fire` only when there is one from the same match. Mark your `get_level` / `should_fire` `@final`.
+- Nothing fires when the part you need is missing from either update; the comparison across that gap is lost. The "missing snapshot part" test enforces that nothing fires.
+- For both parts of an update pair use the base's helpers, which return `(None, None)` if either update lacks the part: `prev_items, curr_items = self._items(prev, curr)` (also `_abilities`, `_heroes`, `_maps`).
 - Only set `runs_before_horn = True` if the monitor reads nothing but the map clock (periodic and once). Pre-game frames carry no hero, items or abilities.
 - One monitor instance per rule. Never share state between rules or key anything by target alone.
 
@@ -72,7 +72,7 @@ To decide whether your ability needs a new shape:
 
 1. Print the ability's raw dict across a cast, a recharge and a level-up from a recording.
 2. If it has only the common fields and `cooldown` goes up on cast, it is the base shape: no parser change, the existing `AbilityCooldownStartedMonitor` covers it.
-3. If it has extra keys, or `cooldown` stays 0 on cast, or the name changes in place, or other slots change at the same time, it is a new shape. We add shapes as we meet them, not speculatively. Add the subclass with the new fields, extend the key check in `_parse_ability` (make sure the check is specific enough not to catch existing shapes), and add a branch in the monitor, as `_evaluate_charges` does. Existing in-place transform handling (`_handle_transform`) is only for a name vanishing from a slot; don't overload it.
+3. If it has extra keys, or `cooldown` stays 0 on cast, or the name changes in place, or other slots change at the same time, it is a new shape. We add shapes as we meet them, not speculatively. Add the subclass with the new fields, extend the key check in `_parse_ability` (make sure the check is specific enough not to catch existing shapes), and add a branch in `should_fire`, as the `ChargeAbility` branch does. The in-place transform check (`_transformed`) is only for a name vanishing from a slot; don't overload it.
 4. Keep the shape's docstring honest: say which heroes motivated it and what `cooldown` means for it.
 
 **Items** (`src/state/items.py`): `EmptyItem`, `NoChargeItem`, `SingleChargeItem`, `MultiChargeItem`. A new item shape follows the same rule: add a type only when the raw fields differ, and make monitors `isinstance`-check it (see `_get_cooldown`).
@@ -110,7 +110,7 @@ A new monitor needs, at minimum:
 
 1. **Fires on the trigger, exactly once.** Build a short frame sequence and assert the exact count of events published on the bus (`probe.count`), not just "at least one".
 2. **Does not fire when it shouldn't.** The nearby cases that look similar: the previous state repeating, the first frame, a different target, a different slot.
-3. **`clear()` resets everything.** Feed frames, `compiled.clear_all()`, then repeat the first frame and check no stale previous-value effect (see `test_clear_all_resets_monitors`).
+3. **A new match starts clean.** Feed frames with `feed(compiled, snap)`, call `new_match(compiled)` (no previous update, as `GameState` does on a match change), then feed a changed frame and check nothing fires (see `test_a_new_match_has_no_previous_update`).
 4. **Add it to `test_every_monitor_does_nothing_when_its_snapshot_part_is_missing`.** Add a rule for the new monitor to that list; the test compiles every type and checks nothing fires on a snapshot with all parts `None`.
 5. **Config round-trip.** The rule validates through `RulesConfig` (the `AnyMonitor` discriminator picks it) and bad values are rejected. Add to `tests/test_config.py` if there are fields with constraints.
 6. **Sharing** has no server-side key to test; `sameMonitor` is in `app.js`, so check it in the editor (a friend's rule on the same trigger is hidden under "Only differences", one on a different field is not).

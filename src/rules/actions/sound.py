@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.media import resolve
-from src.rules.actions.base import ActionBinding, ActionExecutor, describe
+from src.rules.actions.base import ActionExecutor, describe
 from src.rules.actions.drop_filter import DropFilter
-from src.rules.bus import Event, EventBus, EventPayload
+from src.rules.bus import EventBus, EventPayload
 from src.rules.config import ActionType, PlaySoundAction
 from src.sound import SoundManager
 
@@ -35,7 +35,6 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         self._sound = sound
         self._bus = bus  # each clip played is published on it, for the stats
         self._dump_filter_enabled = dump_filter
-        self._queue: asyncio.Queue[tuple[ActionBinding[PlaySoundAction], Event]] = asyncio.Queue()
         self._filter_settings = (0.0, 0.0)
         self._filter = DropFilter(*self._filter_settings)
 
@@ -44,13 +43,6 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
         if (drop_ratio, min_interval) != self._filter_settings:
             self._filter_settings = (drop_ratio, min_interval)
             self._filter = DropFilter(drop_ratio, min_interval)
-
-    def on_event(self, event: Event) -> None:
-        """Queue every sound bound to the event's key."""
-        if event.initial:
-            return  # an initial event is a state already true on first look, not something that just happened
-        for binding in self._bindings.get(event.key, []):
-            self._queue.put_nowait((binding, event))
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
         """The queue-draining coroutine that plays the sounds."""
@@ -71,9 +63,9 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
     async def _drain(self) -> None:
         """Sounds queued together, BURST_LIMIT or more, are dropped.
 
-        That many at once is the state already true when a monitor first looks (starting items,
-        day/night, ...), e.g. at match start or after a rules reload, and playing them overlaps
-        into noise. Updates are processed synchronously, so a burst is all in the queue together.
+        A backstop against noise: monitors no longer announce a state already true on their first
+        look (start, a new match, a rules reload), which was the burst it was made for. Updates are
+        processed synchronously, so one update's sounds are all in the queue together.
         """
         while True:
             batch = [await self._queue.get()]

@@ -21,14 +21,8 @@ class WebhookExecutor(ActionExecutor[WebhookAction]):
 
     def __init__(self) -> None:
         super().__init__()
-        self._queue: asyncio.Queue[tuple[ActionBinding[WebhookAction], Event]] = asyncio.Queue()
         self._last_fired: dict[int, float] = {}
         self._tasks: set[asyncio.Task[None]] = set()
-
-    def on_event(self, event: Event) -> None:
-        """Queue every webhook bound to the event's key."""
-        for binding in self._bindings.get(event.key, []):
-            self._queue.put_nowait((binding, event))
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
         """The queue-draining coroutine that fires the webhooks (cooldown applied, POST in its own task)."""

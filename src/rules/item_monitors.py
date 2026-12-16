@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar, Literal, final
+from typing import ClassVar, Literal, final
 
 from pydantic import Field
 
-from src.rules.monitor_base import StateSnapshot, TargetedMonitorConfig, TargetedMonitor
+from src.rules.monitor_base import Edge, EdgeMonitor, LevelMonitor, StateSnapshot, TargetedMonitor, TargetedMonitorConfig
 from src.rules.monitor_config import MonitorType
 from src.state.items import BaseItem, NoChargeItem, SingleChargeItem, MultiChargeItem
-
-if TYPE_CHECKING:
-    from src.rules.bus import EventBus
-    from src.rules.config import Rule
 
 logger = logging.getLogger(__name__)
 
@@ -45,34 +41,27 @@ class BlinkMonitorConfig(TargetedMonitorConfig):
     uses_classes_of = MonitorType.ITEM
 
 
-class CooldownReadyMonitor(TargetedMonitor):
-    """Fires when the target item comes off cooldown (> 0 to 0)."""
+class CooldownReadyMonitor(TargetedMonitor, LevelMonitor):
+    """Fires when the target item comes off cooldown (> 0 to 0): the falling edge of "on cooldown".
+
+    The rising edge is not a use (see CooldownStartedMonitor), so it has no event of its own.
+    """
     for_type = MonitorType.ITEM
     for_event = "COOLDOWN_READY"
-
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._prev_cooldown: int | None = None
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        curr = items.find(self._target)
-        cooldown = _get_cooldown(curr)
-        if cooldown is None:
-            self._prev_cooldown = None
-            return
-        if self._prev_cooldown is not None and self._prev_cooldown > 0 and cooldown == 0:
-            self._fire()
-        self._prev_cooldown = cooldown
+    edge = Edge.FALLING
 
     @final
-    def on_clear(self) -> None:
-        self._prev_cooldown = None
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """Is the item on cooldown? None without items, or without this item (or a cooldown on it)."""
+        if snap.items is None:
+            return None
+        cooldown = _get_cooldown(snap.items.find(self._target))
+        if cooldown is None:
+            return None
+        return cooldown > 0
 
 
-class CooldownStartedMonitor(TargetedMonitor):
+class CooldownStartedMonitor(TargetedMonitor, EdgeMonitor):
     """Fires when the target item is used: its cooldown rises to (nearly) its full value.
 
     Any rise counts, not only one from 0: updates come about a second apart, so an item used the
@@ -82,108 +71,67 @@ class CooldownStartedMonitor(TargetedMonitor):
     for_type = MonitorType.ITEM
     for_event = "COOLDOWN_STARTED"
 
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._prev_cooldown: int | None = None
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        curr = items.find(self._target)
-        cooldown = _get_cooldown(curr)
-        if cooldown is None:
-            self._prev_cooldown = None
-            return
-        assert isinstance(curr, (NoChargeItem, SingleChargeItem, MultiChargeItem))
-        if self._started(curr, cooldown):
-            logger.info(f"Emitting {self._event_key} because cooldown started (was {self._prev_cooldown}, now {cooldown})")
-            logger.info(f"Item state: {curr}")
-            self._fire()
-        self._prev_cooldown = cooldown
-
-    def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        return self._prev_cooldown is not None and cooldown > self._prev_cooldown and _just_used(curr, cooldown)
-
     @final
-    def on_clear(self) -> None:
-        self._prev_cooldown = None
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        prev_items, curr_items = self._items(prev, curr)
+        if prev_items is None or curr_items is None:
+            return False
+        item = curr_items.find(self._target)
+        before = _get_cooldown(prev_items.find(self._target))
+        now = _get_cooldown(item)
+        if before is None or now is None:
+            return False  # not held in both updates, or no cooldown
+        assert isinstance(item, (NoChargeItem, SingleChargeItem, MultiChargeItem))
+        if not self._started(item, before, now):
+            return False
+        logger.info(f"Emitting {self._event_key} because cooldown started (was {before}, now {now})")
+        logger.info(f"Item state: {item}")
+        return True
+
+    def _started(self, item: NoChargeItem | SingleChargeItem | MultiChargeItem, before: int, now: int) -> bool:
+        """Does the cooldown going from `before` to `now` mean the item was used?"""
+        return now > before and _just_used(item, now)
 
 
-class ItemAcquiredMonitor(TargetedMonitor):
-    """Fires when the target item appears anywhere in the inventory."""
+class ItemAcquiredMonitor(TargetedMonitor, LevelMonitor):
+    """Fires when the target item appears anywhere in the inventory (rising edge of "held")."""
     for_type = MonitorType.ITEM
     for_event = "ITEM_ACQUIRED"
-
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._seen: bool = False
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        found = items.find(self._target) is not None
-        if not found:
-            self._seen = False
-        elif not self._seen:
-            self._seen = True
-            self._fire()
+    edge = Edge.RISING
 
     @final
-    def on_clear(self) -> None:
-        self._seen = False
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """Is the item held?"""
+        if snap.items is None:
+            return None
+        return snap.items.find(self._target) is not None
 
 
-class ItemLostMonitor(TargetedMonitor):
-    """Fires when the target item disappears from the inventory."""
-    for_type = MonitorType.ITEM
+class ItemLostMonitor(ItemAcquiredMonitor):
+    """Fires when the target item disappears from the inventory (falling edge of "held")."""
     for_event = "ITEM_LOST"
-
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._had_item: bool = False
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        has_item = items.find(self._target) is not None
-        if self._had_item and not has_item:
-            self._fire()
-        self._had_item = has_item
-
-    @final
-    def on_clear(self) -> None:
-        self._had_item = False
+    edge = Edge.FALLING
 
 
-class MidasChargedMonitor(TargetedMonitor):
-    """Fires when Midas reaches exactly 1 charge, including when first seen at 1 (it is bought with 1).
+class MidasChargedMonitor(TargetedMonitor, LevelMonitor):
+    """Fires when Midas reaches exactly 1 charge, including when it is bought (it comes with 1).
 
     Assumes charges never jump 2 -> 0 (would be a game bug).
     """
     for_type = MonitorType.MIDAS
     for_event = "CHARGED"
+    edge = Edge.RISING
     wanted_charges: ClassVar[int] = 1  # the charge count this event is about
 
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self._prev_charges: int | None = None  # None while there is no Midas
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        items = snap.items
-        if items is None:
-            return
-        curr = items.find(self._target)
-        charges = curr.charges if isinstance(curr, MultiChargeItem) else None
-        if charges == self.wanted_charges and self._prev_charges != self.wanted_charges:
-            self._fire()
-        self._prev_charges = charges
-
     @final
-    def on_clear(self) -> None:
-        self._prev_charges = None
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """Does Midas have `wanted_charges`? False without a Midas, so buying one counts."""
+        if snap.items is None:
+            return None
+        midas = snap.items.find(self._target)
+        if not isinstance(midas, MultiChargeItem):
+            return False
+        return midas.charges == self.wanted_charges
 
 
 class MidasOverchargedMonitor(MidasChargedMonitor):
@@ -200,10 +148,11 @@ class BlinkCooldownStartedMonitor(CooldownStartedMonitor):
     """
     for_target = ("item_blink",)
 
-    def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        # When the player gets hit, blink gets cancelled for 3 sec (game for whatever reason reprots it as 4)
-        cancelled = curr.max_cooldown == 4
-        return not cancelled and self._prev_cooldown == 0 and cooldown > 0
+    @final
+    def _started(self, item: NoChargeItem | SingleChargeItem | MultiChargeItem, before: int, now: int) -> bool:
+        # When the player gets hit, blink gets cancelled for 3 sec (game for whatever reason reports it as 4)
+        cancelled = item.max_cooldown == 4
+        return not cancelled and before == 0 and now > 0
 
 
 class WardCooldownStartedMonitor(CooldownStartedMonitor):
@@ -216,8 +165,9 @@ class WardCooldownStartedMonitor(CooldownStartedMonitor):
     """
     for_target = ("item_ward_observer", "item_ward_sentry", "item_ward_dispenser")
 
-    def _started(self, curr: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:
-        return self._prev_cooldown == 0 and cooldown > 0
+    @final
+    def _started(self, item: NoChargeItem | SingleChargeItem | MultiChargeItem, before: int, now: int) -> bool:
+        return before == 0 and now > 0
 
 
 def _just_used(item: NoChargeItem | SingleChargeItem | MultiChargeItem, cooldown: int) -> bool:

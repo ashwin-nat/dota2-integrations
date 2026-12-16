@@ -20,16 +20,16 @@ flowchart LR
         subgraph engine["Rule engine"]
             direction TB
             ingest["ingest task<br/>single writer of state"]
-            state["GameState<br/>StateSnapshot: items, abilities,<br/>hero, player, map"]
+            state["GameState<br/>StateSnapshot: items, abilities,<br/>hero, map; keeps the last one"]
             monitors["Monitors<br/>item, ability, midas, map,<br/>hero, periodic, once"]
             ingest -->|"update(data)"| state
-            state -->|snapshot| monitors
+            state -->|"run(prev, curr)"| monitors
         end
 
         bus(["EventBus<br/>interface, sync, key = rule id"])
 
         subgraph actions["Actions"]
-            sound["SoundExecutor<br/>skips initial events"]
+            sound["SoundExecutor<br/>burst drop, chattiness filter"]
             webhook["WebhookExecutor<br/>per-URL cooldown"]
             soundq(["queue"])
             webhookq(["queue"])
@@ -52,4 +52,4 @@ flowchart LR
 
 - **Interfaces.** The queue and the bus belong to neither side. The queue keeps the HTTP handler from touching state. The bus is a synchronous topic router that knows nothing about actions.
 - **No I/O in the update.** Sound and webhook work goes onto their own queues, drained by workers, so a state update never waits on audio or network.
-- **First-look events.** A monitor's first update after startup, reload or match change is marked initial. Sound skips those; webhooks still run.
+- **Monitors compare two updates.** `GameState` passes each monitor the previous update and the current one; with no previous update (startup, match change) nothing fires. So a starting item or the starting day/night plays nothing, for sounds and webhooks alike.

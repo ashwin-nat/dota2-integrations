@@ -8,7 +8,6 @@ from .events import GAME_ENDED_KEY, EventProcessor, GameEnded
 from .hero import HeroState, parse_hero
 from .items import Items, parse_items
 from .map import MapState, parse_map
-from .player import PlayerState, parse_player
 
 logger = logging.getLogger(__name__)
 
@@ -21,13 +20,12 @@ class GameState:
         self.items: Items | None = None
         self.abilities: Abilities | None = None
         self.map: MapState | None = None
-        self.player: PlayerState | None = None
         self.hero: HeroState | None = None
 
         self._compiled_rules = compiled_rules
         self._bus = bus  # stamped with game/clock time so emitted events carry it
-        self._prev_items: Items | None = None
         self._abilities_logged: bool = False
+        self._last: StateSnapshot | None = None  # the last update the monitors saw
         self.event_processor = EventProcessor(bus)
         self._events_match_id: str | None = None
         self._ended_match_id: str | None = None  # GAME_ENDED_KEY already published for this match
@@ -48,8 +46,8 @@ class GameState:
         # Events (chat etc.) also happen outside a running game, e.g. in hero selection
         match_id = (data.get("map") or {}).get("matchid")
         if match_id is not None and match_id != self._events_match_id:
-            self.event_processor.reset(f"Match ID changed from {self._events_match_id} to {match_id}")
-            self._events_match_id = match_id
+            old_id, self._events_match_id = self._events_match_id, match_id
+            self.event_processor.reset(f"Match ID changed from {old_id} to {match_id}")
             # Events from hero selection on (chat) belong to this match. Its clock isn't known until pre-game.
             self._bus.match_id = match_id
             self._bus.game_time = self._bus.clock_time = None
@@ -57,7 +55,6 @@ class GameState:
 
         items = data.get("items")
         abilities = data.get("abilities")
-        player = data.get("player")
         hero = data.get("hero")
         map = data.get("map")
 
@@ -79,36 +76,38 @@ class GameState:
 
         self.items = parse_items(items) if items else None
         self.abilities = parse_abilities(abilities) if abilities else None
-        self.player = parse_player(player) if player else None
         self.hero = parse_hero(hero) if hero else None
-        new_map = parse_map(map) if map else None
-        self._handle_match_change(new_map)
+        new_map = parse_map(map)
         self.map = new_map
-        self._log_abilities_once()
         self._bus.game_time = new_map.game_time
         self._bus.clock_time = new_map.clock_time
         self._bus.match_id = new_map.matchid
-        snap = StateSnapshot(
-            items=self.items,
-            prev_items=self._prev_items,
-            abilities=self.abilities,
-            hero=self.hero,
-            player=self.player,
-            map=self.map,
-        )
-        self._compiled_rules.evaluate_all(snap)
-        if self.items is not None:
-            self._prev_items = self.items
+        snap = StateSnapshot(items=self.items, abilities=self.abilities, hero=self.hero, map=self.map)
+        prev = self._advance(snap)
+        self._log_abilities_once()
+        self._compiled_rules.evaluate_all(prev, snap)
 
     def _update_before_horn(self, map: dict) -> None:
         """Pre-game: the clock counts up to the horn, so only timers run. Heroes and items wait for the horn."""
         new_map = parse_map(map)
-        self._handle_match_change(new_map)
         self.map = new_map
         self._bus.game_time = new_map.game_time
         self._bus.clock_time = new_map.clock_time
         self._bus.match_id = new_map.matchid
-        self._compiled_rules.evaluate_before_horn(StateSnapshot(None, None, None, None, None, new_map))
+        snap = StateSnapshot(None, None, None, new_map)
+        self._compiled_rules.evaluate_before_horn(self._advance(snap), snap)
+
+    def _advance(self, curr: StateSnapshot) -> StateSnapshot | None:
+        """Make `curr` the last update and return the one before it, or None if there is none from
+        this match (startup, a new match). Updates the monitors don't see (other game states) are
+        never the last update."""
+        prev, self._last = self._last, curr
+        old_id = prev.map.matchid if prev is not None else None  # every update here has a map
+        if old_id != curr.map.matchid:
+            self._abilities_logged = False
+            logger.info(f"Match changed from {old_id} to {curr.map.matchid}")
+            return None
+        return prev
 
     def _publish_game_ended(self, map: dict, provider: dict) -> None:
         """Publish GAME_ENDED_KEY once per match; post-game lasts about 8-17 updates."""
@@ -119,7 +118,8 @@ class GameState:
         self._bus.emit(GAME_ENDED_KEY, GameEnded(match_id, provider.get("timestamp")))
 
     def set_compiled_rules(self, compiled_rules: CompiledRules) -> None:
-        """Swap in freshly compiled rules (config reload). New monitors start with empty state."""
+        """Swap in freshly compiled rules (config reload). Monitors hold no state, so the next update
+        is compared with the last one as usual."""
         self._compiled_rules = compiled_rules
 
     def version(self) -> int:
@@ -135,15 +135,6 @@ class GameState:
                 for e in (self._bus.history or ())
             ],
         }
-
-    def _handle_match_change(self, new_map: MapState | None) -> None:
-        old_id = self.map.matchid if self.map else None
-        new_id = new_map.matchid if new_map else None
-        if new_id != old_id:
-            self._compiled_rules.clear_all()
-            self._prev_items = None
-            self._abilities_logged = False
-            logger.info(f"Match changed from {old_id} to {new_id}")
 
     def _log_abilities_once(self) -> None:
         if self._abilities_logged or not self.abilities:

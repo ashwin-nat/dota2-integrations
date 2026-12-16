@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Literal, cast, final
 
 from pydantic import computed_field, field_validator
 
-from src.rules.monitor_base import MonitorBase, StateSnapshot
+from src.rules.monitor_base import Edge, EdgeMonitor, LevelMonitor, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 from src.state.hero import HeroState
 
@@ -78,74 +78,67 @@ class HeroIntMonitorConfig(MonitorConfig):
         return HeroIntMonitor(rule, bus)
 
 
-class HeroBoolMonitor(MonitorBase):
-    """Fires when a hero flag changes to the wanted value.
+class HeroBoolMonitor(LevelMonitor):
+    """Fires when a hero flag changes to the wanted value: its rising edge for `value` true, its
+    falling edge for false.
 
-    The first update only records the flag, so joining mid-game with the flag already
-    in the wanted state does not fire.
+    Only a change between two updates counts, so joining mid-game with the flag already in the
+    wanted state does not fire.
     """
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
         super().__init__(rule, bus)
-        self._field, self._value = self._settings(rule)
-        self._prev: bool | None = None
+        self._field, self.edge = self._settings(rule)
 
-    def _settings(self, rule: Rule) -> tuple[str, bool]:
-        """The hero flag to watch and the value that counts as 'in state'."""
+    def _settings(self, rule: Rule) -> tuple[str, Edge]:
+        """The hero flag to watch and which edge of it fires."""
         cfg = cast("HeroBoolMonitorConfig", rule.monitor)
-        return cfg.field, cfg.value
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        hero = snap.hero
-        if hero is None:
-            return
-        current = getattr(hero, self._field)
-        if current is None:
-            return
-        if current == self._value and self._prev is not None and self._prev != current:
-            self._fire()
-        self._prev = current
+        if cfg.value == True:
+            return cfg.field, Edge.RISING
+        return cfg.field, Edge.FALLING
 
     @final
-    def on_clear(self) -> None:
-        self._prev = None
+    def get_level(self, snap: StateSnapshot) -> bool | None:
+        """The flag's value, None if the update lacks the hero or the flag."""
+        hero = snap.hero
+        if hero is None:
+            return None
+        return getattr(hero, self._field)
 
 
 class HeroAliveMonitor(HeroBoolMonitor):
     """HERO_KILLED fires when the hero dies, HERO_RESPAWNED when it respawns.
 
     Why its own class: death/respawn came before hero_bool and keeps its legacy `hero` config and
-    event names, so this maps those events onto the `alive` flag instead of reading field/value.
+    event names, so this maps those events onto the edges of the `alive` flag instead of reading
+    field/value.
     """
 
-    def _settings(self, rule: Rule) -> tuple[str, bool]:
-        return "alive", rule.monitor.event == "HERO_RESPAWNED"
+    @final
+    def _settings(self, rule: Rule) -> tuple[str, Edge]:
+        if rule.monitor.event == "HERO_RESPAWNED":
+            return "alive", Edge.RISING
+        return "alive", Edge.FALLING
 
 
-class HeroIntMonitor(MonitorBase):
+class HeroIntMonitor(EdgeMonitor):
     """Fires when a hero number is higher than in the previous update.
 
-    The first update only records the number, so joining mid-game does not fire. Buyback is
-    the motivating case: `buyback_cooldown` jumps 0 -> a large value (a game-time stamp, not a
-    countdown) in the frame the buyback is bought, and stays there.
+    Buyback is the motivating case: `buyback_cooldown` jumps 0 -> a large value (a game-time
+    stamp, not a countdown) in the frame the buyback is bought, and stays there.
     """
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
         super().__init__(rule, bus)
         self._field = cast("HeroIntMonitorConfig", rule.monitor).field
-        self._prev: int | None = None
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        hero = snap.hero
-        if hero is None:
-            return
-        current = getattr(hero, self._field)
-        if current is None:
-            return
-        if self._prev is not None and current > self._prev:
-            self._fire()
-        self._prev = current
 
     @final
-    def on_clear(self) -> None:
-        self._prev = None
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        prev_hero, curr_hero = self._heroes(prev, curr)
+        if prev_hero is None or curr_hero is None:
+            return False
+        before = getattr(prev_hero, self._field)
+        now = getattr(curr_hero, self._field)
+        if before is None or now is None:
+            return False
+        return now > before

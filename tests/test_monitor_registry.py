@@ -66,8 +66,8 @@ def test_two_classes_declaring_the_same_event_are_refused():
         for_type = MonitorType.ITEM
         for_event = "COOLDOWN_READY"
 
-        def evaluate(self, snap):
-            pass
+        def should_fire(self, prev, curr):
+            return False
 
     with pytest.raises(AssertionError, match="both declare"):
         monitor_class(MonitorType.ITEM, "COOLDOWN_READY")
@@ -75,8 +75,8 @@ def test_two_classes_declaring_the_same_event_are_refused():
 
 def test_targeted_monitor_without_event_asserts():
     class Missing(TargetedMonitor):
-        def evaluate(self, snap):
-            pass
+        def should_fire(self, prev, curr):
+            return False
 
     rule = SimpleNamespace(id="r", monitor=SimpleNamespace(target="item_manta"))
     with pytest.raises(AssertionError, match="must set for_type"):

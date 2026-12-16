@@ -16,6 +16,8 @@ from src.state.items import parse_items
 from src.stats import (
     CHAT_ADDED_KEY, CLIP, MATCH_FINISHED_KEY, ChatLine, MatchFinished, StatsStore, StatsWriter, UseStats,
 )
+from tests.helpers import feed, new_match
+
 
 def _frame(clock, abilities=(), items=(), matchid="42"):
     """One in-progress update. abilities: (name, cooldown, max_cooldown); items: (slot, name, cooldown, max_cooldown)."""
@@ -29,7 +31,7 @@ def _frame(clock, abilities=(), items=(), matchid="42"):
                    max_cooldown=max_cd, passive=False)
         for slot, name, cd, max_cd in items
     })
-    return StateSnapshot(it, None, ab, SimpleNamespace(name="npc_dota_hero_test"), None,
+    return StateSnapshot(it, ab, SimpleNamespace(name="npc_dota_hero_test"),
                          SimpleNamespace(matchid=matchid, clock_time=clock))
 
 
@@ -41,11 +43,11 @@ def _run(*frames):
     bus.subscribe(USES_KEY, stats.on_use)
     matchid = None
     for f in frames:
-        if f.map.matchid != matchid:  # GameState clears every monitor on a match change
-            compiled.clear_all()
+        if f.map.matchid != matchid:  # GameState drops the previous update on a match change
+            new_match(compiled)
             matchid = f.map.matchid
         bus.match_id = matchid  # and stamps the match on every event
-        compiled.evaluate_all(f)
+        feed(compiled, f)
     return stats
 
 
@@ -121,10 +123,10 @@ def test_passive_abilities_are_not_tracked():
     passive = parse_abilities({"ability0": dict(name="x_passive", level=1, can_cast=False, passive=True,
                                                 ability_active=True, cooldown=0, max_cooldown=5, ultimate=False)})
     stats = _run(
-        StateSnapshot(None, None, passive, None, None, snap.map),
-        StateSnapshot(None, None, parse_abilities({"ability0": dict(
+        StateSnapshot(None, passive, None, snap.map),
+        StateSnapshot(None, parse_abilities({"ability0": dict(
             name="x_passive", level=1, can_cast=False, passive=True, ability_active=True,
-            cooldown=5, max_cooldown=5, ultimate=False)}), None, None, snap.map),
+            cooldown=5, max_cooldown=5, ultimate=False)}), None, snap.map),
     )
     assert stats.counts(ABILITY) == {}
 

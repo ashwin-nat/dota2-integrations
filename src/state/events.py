@@ -72,7 +72,7 @@ def _key(raw: dict) -> str:
 class EventProcessor:
     def __init__(self, bus: EventBus) -> None:
         self._bus = bus
-        self.latest: list[dict] = []  # raw e    def reset(self, reason: str) -> None:
+        self.latest: list[dict] = []  # raw events of the most recent frame
 
     def reset(self, reason: str = "") -> None:
         self.latest = []

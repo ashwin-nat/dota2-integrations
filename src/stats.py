@@ -111,7 +111,7 @@ class UseStats:
         return {name: n for (k, name), n in self._match.uses.items() if k == kind}
 
     def on_use(self, event: Event) -> None:
-        if isinstance(use := event.payload, Use) and not event.initial:
+        if isinstance(use := event.payload, Use):
             self._count(event, use.kind, use.name, use.hero)
 
     def on_clip_played(self, event: Event) -> None:

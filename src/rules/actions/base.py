@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import asyncio
+from abc import ABC
 from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Generic, TypeVar
@@ -31,12 +32,17 @@ def describe(binding: ActionBinding[Any], event: Event) -> str:
 
 
 class ActionExecutor(ABC, Generic[A]):
-    """Runs one action type. Subscribes to the event keys its bindings were registered under."""
+    """Runs one action type. Subscribes to the event keys its bindings were registered under.
+
+    `on_event` only queues the event's bindings; the executor's worker (`workers()`) drains
+    `_queue` and does the slow part (playing a sound, an HTTP call).
+    """
 
     action_type: ClassVar[ActionType]
 
     def __init__(self) -> None:
         self._bindings: dict[str, list[ActionBinding[A]]] = {}
+        self._queue: asyncio.Queue[tuple[ActionBinding[A], Event]] = asyncio.Queue()
 
     def register(self, key: str, binding: ActionBinding[A]) -> None:
         """Startup only."""
@@ -49,9 +55,10 @@ class ActionExecutor(ABC, Generic[A]):
     def keys(self) -> Iterable[str]:
         return self._bindings.keys()
 
-    @abstractmethod
     def on_event(self, event: Event) -> None:
-        """Fast, never blocks."""
+        """Queue every action bound to the event's key. Fast, never blocks (a bus handler)."""
+        for binding in self._bindings.get(event.key, []):
+            self._queue.put_nowait((binding, event))
 
     def workers(self) -> dict[str, Coroutine[Any, Any, None]]:
         """Background coroutines to run as tasks; most executors have none."""

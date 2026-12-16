@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, final
 
 from src.rules.bus import Event, EventBus, EventPayload
 from src.rules.config import Rule
-from src.rules.monitor_base import MonitorBase, StateSnapshot
-from src.rules.monitor_config import MonitorConfig, MonitorType
-from src.state.abilities import Abilities
+from src.rules.monitor_base import EdgeMonitor, StateSnapshot
 from src.state.items import MultiChargeItem, NoChargeItem, SingleChargeItem
 
 USES_KEY = "stats:uses"  # the bus key every use is published under
@@ -23,58 +20,46 @@ class Use(EventPayload):
     hero: str | None
 
 
-class UsesMonitorConfig(MonitorConfig):
-    """Built in, not a rule trigger: `compile_rules` always adds one (see `uses_rule`)."""
-    type: Literal[MonitorType.USES] = MonitorType.USES
-
-    def _create(self, bus: EventBus, rule: Rule) -> UsesMonitor:
-        return UsesMonitor(rule, bus)
-
-
-def uses_rule() -> Rule:
-    """The built-in rule that carries the uses monitor; it has no actions and is not in rules.json."""
-    return Rule.model_construct(id=USES_KEY, monitor=UsesMonitorConfig(), actions=[])
-
-
-class UsesMonitor(MonitorBase):
+class UsesMonitor:
     """Publishes a `Use` event every time any spell or item is used, for the stats.
 
     A use is what an `ability` / `item` COOLDOWN_STARTED rule on it would fire for: one of
     those monitors (the same classes, so Blink, wards, Charge of Darkness and Invoker
-    are handled alike) is built for every non-passive ability and cooldown item seen this
-    match, on a private bus. Items without a cooldown (Tango, Salve) are not seen.
+    are handled alike) is built for every non-passive ability and cooldown item the first time it
+    is seen, on a private bus. Items without a cooldown (Tango, Salve) are not seen.
+
+    Not a rule monitor (no rule, not in rules.json): `compile_rules` always adds one to
+    `CompiledRules.builtin`. It publishes several events per update, each with a payload, so it
+    has its own `run` instead of deriving from EdgeMonitor.
     """
 
-    def __init__(self, rule: Rule, bus: EventBus) -> None:
-        super().__init__(rule, bus)
-        self.clear()
+    def __init__(self, bus: EventBus) -> None:
+        self._bus = bus
+        self._casts = EventBus()  # the cast monitors publish here
+        # One cast monitor per "kind:name", kept for the app's lifetime: they hold no state, so
+        # one built in an earlier match works in the next
+        self._monitors: dict[str, EdgeMonitor] = {}
+        self._used: list[tuple[str, str]] = []  # casts in the update being run, filled by _on_cast
 
-    def evaluate(self, snap: StateSnapshot) -> None:
-        if snap.map is None:
+    def run(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
+        """Run every cast monitor on the two updates and publish one Use event per cast."""
+        if curr.map is None:
             return  # every in-progress update has one; like other monitors, skip a snapshot without its part
         # 1. Make sure every spell and item in this update has a cast monitor (new ones appear
         #    when an item is bought or a spell is invoked)
-        for kind, name in _targets(snap):
+        for kind, name in _targets(curr):
             self._add(kind, name)
-        self._seen_a_frame = True
         # 2. Run them all; each cast lands in self._used through _on_cast
         self._used.clear()
         for monitor in self._monitors.values():
-            monitor.run(snap)
+            monitor.run(prev, curr)
         # 3. Publish one Use event per cast on the app's bus, for the stats
-        hero = snap.hero.name if self._used and snap.hero else None
+        hero = curr.hero.name if self._used and curr.hero else None
         for kind, name in self._used:
-            self._bus.emit(self._event_key, Use(kind, name, hero))
-
-    @final
-    def on_clear(self) -> None:
-        self._casts = EventBus()  # the per-target monitors publish here
-        self._monitors: dict[str, MonitorBase] = {}
-        self._used: list[tuple[str, str]] = []
-        self._seen_a_frame = False
+            self._bus.emit(USES_KEY, Use(kind, name, hero))
 
     def _add(self, kind: str, name: str) -> None:
-        """Build the cast monitor for one spell or item, unless it already has one this match."""
+        """Build the cast monitor for one spell or item, unless it already has one."""
         key = f"{kind}:{name}"
         if key in self._monitors:
             return
@@ -87,21 +72,16 @@ class UsesMonitor(MonitorBase):
             "actions": [],
         })
         # It publishes on the private bus, so its casts reach only _on_cast, never sounds or webhooks
+        # A monitor built mid-match (an item bought, a spell invoked) compares this update with
+        # the previous one at once, so a spell Invoker invoked and cast between them counts.
         monitor = rule.monitor.build(self._casts, rule)
-        if self._seen_a_frame:
-            # Appeared mid-match (bought, or invoked): first show it a frame without it, as if it
-            # had been watched all match. So its first real frame isn't a silent first look, and a
-            # spell Invoker invoked and cast between two updates counts.
-            monitor.run(StateSnapshot(None, None, Abilities({}), None, None, None))
         self._monitors[key] = monitor
         self._casts.subscribe(key, self._on_cast)
 
     def _on_cast(self, event: Event) -> None:
-        """A cast monitor fired: note the cast. Initial events are a first look at a cooldown
-        already running, not a cast."""
-        if not event.initial:
-            kind, name = event.key.split(":", 1)
-            self._used.append((kind, name))
+        """A cast monitor fired: note the cast."""
+        kind, name = event.key.split(":", 1)
+        self._used.append((kind, name))
 
 
 def _targets(snap: StateSnapshot) -> list[tuple[str, str]]:

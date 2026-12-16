@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, cast, final
 
-from src.rules.monitor_base import MonitorBase, StateSnapshot
+from src.rules.monitor_base import EdgeMonitor, StateSnapshot
 from src.rules.monitor_config import MonitorConfig, MonitorType
 
 if TYPE_CHECKING:
@@ -24,33 +24,25 @@ class HeroBuffMonitorConfig(MonitorConfig):
         return HeroBuffMonitor(rule, bus)
 
 
-class HeroBuffMonitor(MonitorBase):
+class HeroBuffMonitor(EdgeMonitor):
     """Fires when a permanent buff's stacks rise (STACK_GAINED) or fall (STACK_LOST).
 
     A missing key counts as 0 (Leviathan's Catch goes `{}` -> 1; Muerta starts at 0). A gap
-    that spans several steps fires once. The first update only records the count, so joining
-    mid-match with stacks already there is silent. A drop only fires STACK_LOST rules.
+    that spans several steps fires once. Joining mid-match with stacks already there is silent.
     """
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
         super().__init__(rule, bus)
         cfg = cast("HeroBuffMonitorConfig", rule.monitor)
         self._buff, self._gained = cfg.buff, cfg.event == "STACK_GAINED"
-        self._prev: int | None = None
-
-    def evaluate(self, snap: StateSnapshot) -> None:
-        hero = snap.hero
-        if hero is None:
-            return
-        current = hero.permanent_buffs.get(self._buff, 0)
-        prev = self._prev
-        if prev is not None:
-            if current > prev and self._gained:
-                self._fire()
-            elif current < prev and not self._gained:
-                self._fire()
-        self._prev = current
 
     @final
-    def on_clear(self) -> None:
-        self._prev = None
+    def should_fire(self, prev: StateSnapshot, curr: StateSnapshot) -> bool:
+        prev_hero, curr_hero = self._heroes(prev, curr)
+        if prev_hero is None or curr_hero is None:
+            return False
+        before = prev_hero.permanent_buffs.get(self._buff, 0)
+        now = curr_hero.permanent_buffs.get(self._buff, 0)
+        if self._gained:
+            return now > before
+        return now < before
