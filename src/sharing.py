@@ -6,7 +6,7 @@ Layout of the shared folder:
     <folder>/people/<name>.json  one file per person: their rules and soundboard clips
 
 Each person only ever writes their own people/<name>.json, so the sync service never
-has two writers for one file. Webhooks, logs and rules.json stay local.
+has two writers for one file. Logs and rules.json stay local.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src import osutil, shortcuts
 from src.media import LOCAL_MEDIA_DIR, media_dir, media_ref, set_media_dir, unique_path
-from src.rules.config import ActionType, RulesConfig, sound_only, sound_refs
+from src.rules.config import ActionType, RulesConfig, sound_only, sound_refs, with_legacy_ids
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,7 @@ def publish() -> None:
         # Never publish rules whose sounds aren't there; friends could not copy them anyway
         RulesConfig.model_validate(raw)
         rules = raw["rules"] if isinstance(raw, dict) else raw
-    rules = sound_only(rules)
+    rules = with_legacy_ids(sound_only(rules))
     clips = []
     if SOUNDBOARD_PATH.exists():
         clips = json.loads(SOUNDBOARD_PATH.read_text(encoding="utf-8")).get("clips", [])

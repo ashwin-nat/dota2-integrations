@@ -25,7 +25,7 @@ uv run python tools/replay.py recordings/x.jsonl --instant      # no delays
 uv run python tools/replay.py recordings/x.jsonl --step         # interactive
 ```
 
-Rules fire for real (sounds, webhooks), so use a scratch `rules.json` with `sound.volume` 0 and no webhooks when debugging.
+Rules fire for real, so use a scratch `rules.json` with `sound.volume` 0 when debugging.
 
 ## Step mode
 
@@ -38,7 +38,7 @@ Rules fire for real (sounds, webhooks), so use a scratch `rules.json` with `soun
 | `note <text>` | annotate the current frame |
 | `q` | quit |
 
-Each frame sent prints its note, if it has one. Fired rules are not printed: look for `rule='<id>' ... -> ...` lines in `logs/dota2-integrations.log`. The diff hides per-frame noise (`provider.timestamp`, `map.game_time`, `map.clock_time`, `previously.*`, `added.*`).
+Each frame sent prints its note, if it has one. Fired actions are not printed: look for `trigger=<key> ... -> ...` lines in `logs/soundbo.log` (the key names the trigger, e.g. `ability:largo_frogstomp:COOLDOWN_STARTED`). With `--debug`, `c` prints `FIRED` events, whose key is the same. The diff hides per-frame noise (`provider.timestamp`, `map.game_time`, `map.clock_time`, `previously.*`, `added.*`).
 
 A good debugging loop: `c abilities.ability3` (or whatever field the rule depends on) to jump to the interesting frame, `d` to see exactly what changed, `s <path>` to look at the state the monitor saw, and compare with whether the rule's log line appeared.
 

@@ -5,9 +5,8 @@ import logging
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Union
-from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
 
 from src.media import resolve
 from src.rules.ability_monitors import AbilityMonitorConfig
@@ -24,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 class ActionType(StrEnum):
     PLAY_SOUND  = "play_sound"
-    WEBHOOK     = "webhook"
 
 
 # --- Sound config ---
@@ -73,36 +71,10 @@ class PlaySoundAction(BaseAction):
         return self
 
 
-class WebhookEndpoint(BaseModel):
-    url: str
-    api_key: str | None = None
-    auth_type: Literal["bearer", "header", "query"] | None = None
-    timeout: float = Field(default=2.0, gt=0)
-    cooldown: float = Field(default=0.0, ge=0)
-
-    @field_validator("url")
-    @classmethod
-    def url_must_be_http(cls, v: str) -> str:
-        parsed = urlparse(v)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"url must be a valid HTTP/HTTPS URL, got: {v!r}")
-        return v
-
-    @model_validator(mode="after")
-    def api_key_requires_auth_type(self) -> WebhookEndpoint:
-        if self.api_key is not None and self.auth_type is None:
-            raise ValueError("auth_type must be provided when api_key is set")
-        return self
-
-
-class WebhookAction(BaseAction):
-    """Calls every endpoint when the rule fires; several webhooks are several endpoints."""
-    type: Literal[ActionType.WEBHOOK]
-    endpoints: list[WebhookEndpoint] = Field(min_length=1)
-
-
+# Sound is the only action now (webhooks and lights were removed); kept a union picked by `type`
+# so another action is one more member here, and an unknown type gets a clear error.
 AnyAction = Annotated[
-    Union[PlaySoundAction, WebhookAction],
+    Union[PlaySoundAction],
     Field(discriminator="type"),
 ]
 
@@ -130,8 +102,8 @@ def sound_refs(action: dict) -> list[str]:
 def sound_only(rules: list) -> list:
     """Raw rules with only their sound actions, dropping rules left with none.
 
-    For rules that go to or come from other people: webhooks can carry API keys and only make
-    sense on the owner's network, and files from older versions can still have light actions.
+    For rules that come from other people: files from older versions can still have light or
+    webhook actions (a webhook could carry an API key).
     """
     out = []
     for r in rules:
@@ -162,25 +134,45 @@ AnyMonitor = Annotated[
     Field(discriminator="type"),
 ]
 
+_monitor_reader: TypeAdapter = TypeAdapter(AnyMonitor)
+
+
+def event_key_of(monitor) -> str | None:
+    """The event key of a raw (rules.json) monitor, or None if it isn't a valid one."""
+    try:
+        return _monitor_reader.validate_python(monitor).event_key
+    except ValidationError:
+        return None
+
+
+def with_legacy_ids(rules: list) -> list:
+    """Raw rules with an `id` (their event key) added, for rules that go to other people.
+
+    Versions before rules were keyed by trigger need an id on every rule. Delete once
+    every friend has upgraded.
+    """
+    return [{**r, "id": event_key_of(r.get("monitor")) or "?"} for r in rules]
+
 
 # --- Rule ---
 
 class Rule(BaseModel):
-    id: str
+    """A trigger (its monitor) and what happens when it fires. One rule per trigger: the
+    monitor's event key identifies the rule. Old files still have an `id`, which is ignored."""
     monitor: AnyMonitor
     actions: list[AnyAction]
     # When this rule was last added or changed in the editor (UTC, ISO 8601); None for rules
     # saved before this was recorded. Only for sorting lists, the engine ignores it.
     updated: str | None = None
 
-    # One action per type: several sounds are variants of one play_sound, several
-    # webhooks are endpoints of one webhook, so the editor has one card per kind.
+    # One action per type: several sounds are variants (clips) of one play_sound, so the
+    # editor has one card per kind.
     @model_validator(mode="after")
     def one_action_per_type(self) -> Rule:
         seen: set[str] = set()
         for action in self.actions:
             if action.type in seen:
-                raise ValueError(f"Rule {self.id!r}: more than one {action.type} action (use variants or endpoints instead)")
+                raise ValueError(f"Rule on {self.monitor.event_key}: more than one {action.type} action (use variants or endpoints instead)")
             seen.add(action.type)
         return self
 
@@ -195,7 +187,7 @@ class Rule(BaseModel):
             if isinstance(action, PlaySoundAction):
                 for clip in action.clips:
                     if not resolve(clip.file).is_file():
-                        raise ValueError(f"Rule {self.id!r}: sound file not found: {clip.file!r}")
+                        raise ValueError(f"Rule on {self.monitor.event_key}: sound file not found: {clip.file!r}")
         return self
 
 
@@ -206,27 +198,29 @@ class RulesConfig(BaseModel):
     sound: SoundConfig = Field(default_factory=SoundConfig)
 
     @model_validator(mode="after")
-    def validate_unique_ids(self) -> RulesConfig:
-        # A rule's id is the key its monitor publishes under, so it must be unique
+    def one_rule_per_trigger(self) -> RulesConfig:
+        # A trigger's event key is the bus key its monitor publishes under, so only one rule may
+        # have it: several sounds for one trigger are variants (clips) of its rule
         seen: set[str] = set()
         for rule in self.rules:
-            if rule.id in seen:
-                raise ValueError(f"Rule id {rule.id!r} is used by more than one rule")
-            seen.add(rule.id)
+            key = rule.monitor.event_key
+            if key in seen:
+                raise ValueError(f"More than one rule on the trigger {key} (add the sounds to one rule as variants)")
+            seen.add(key)
         return self
 
     def stamp_updated(self, saved: RulesConfig, now: str) -> None:
         """Set `updated` on rules that are new or differ from `saved`; the rest keep their time."""
-        before = {rule.id: rule for rule in saved.rules}
+        before = {rule.monitor.event_key: rule for rule in saved.rules}
         for rule in self.rules:
-            old = before.get(rule.id)
+            old = before.get(rule.monitor.event_key)
             same = old is not None and rule.model_dump(exclude={"updated"}) == old.model_dump(exclude={"updated"})
             rule.updated = old.updated if same else now
 
     def missing_sounds(self) -> list[tuple[str, str]]:
-        """(rule id, file) for every sound file that isn't on disk."""
+        """(trigger, file) for every sound file that isn't on disk."""
         return [
-            (rule.id, clip.file)
+            (rule.monitor.event_key, clip.file)
             for rule in self.rules for action in rule.actions if isinstance(action, PlaySoundAction)
             for clip in action.clips if not resolve(clip.file).is_file()
         ]

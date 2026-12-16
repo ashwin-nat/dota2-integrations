@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from src import sharing
 from src.config_ui.files import safe_filename
 from src.media import LOCAL_MEDIA_DIR, media_dir, media_ref, resolve
-from src.rules.config import RulesConfig, drop_sound, sound_refs
+from src.rules.config import RulesConfig, drop_sound, event_key_of, sound_refs
 from src.sound import SoundManager
 
 logger = logging.getLogger(__name__)
@@ -187,7 +187,7 @@ def setup_soundboard(
                             clip["file"] = new
             else:
                 rule["actions"] = [a for a in rule["actions"] if not any(a is hit for hit in hits) or drop_sound(a, old)]
-                logger.info(f"Removed {old} from {len(hits)} sound action(s) in rule {rule.get('id')!r}"
+                logger.info(f"Removed {old} from {len(hits)} sound action(s) on {event_key_of(rule.get('monitor'))}"
                             + ("" if rule["actions"] else " (the rule now has no actions)"))
         if not changed:
             return 0

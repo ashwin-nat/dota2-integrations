@@ -1,6 +1,6 @@
 # Architecture
 
-Dota 2 posts game state to a local receiver. A rule engine turns state changes into events, and the events run actions: sounds and webhooks.
+Dota 2 posts game state to a local receiver. A rule engine turns state changes into events, and the events play sounds.
 
 This covers the live flow only (ingress, rule engine, actions). Rule compilation at startup, the editor, sharing, packs and chat translation are not shown.
 
@@ -26,23 +26,18 @@ flowchart LR
             state -->|"run(prev, curr)"| monitors
         end
 
-        bus(["EventBus<br/>interface, sync, key = rule id"])
+        bus(["EventBus<br/>interface, sync, key = trigger (event key)"])
 
         subgraph actions["Actions"]
-            sound["SoundExecutor<br/>burst drop, chattiness filter"]
-            webhook["WebhookExecutor<br/>per-URL cooldown"]
+            sound["SoundExecutor<br/>chattiness filter (the only drop)"]
             soundq(["queue"])
-            webhookq(["queue"])
             player["SoundManager<br/>pygame playback"]
-            post["HTTP POST<br/>to the webhook URL"]
             sound --> soundq -->|worker| player
-            webhook --> webhookq -->|worker| post
         end
 
         http -->|put| queue -->|get| ingest
         monitors -->|emit| bus
         bus -->|handler| sound
-        bus -->|handler| webhook
     end
 
     dota -->|POST| http
@@ -51,5 +46,5 @@ flowchart LR
 ## Notes
 
 - **Interfaces.** The queue and the bus belong to neither side. The queue keeps the HTTP handler from touching state. The bus is a synchronous topic router that knows nothing about actions.
-- **No I/O in the update.** Sound and webhook work goes onto their own queues, drained by workers, so a state update never waits on audio or network.
-- **Monitors compare two updates.** `GameState` passes each monitor the previous update and the current one; with no previous update (startup, match change) nothing fires. So a starting item or the starting day/night plays nothing, for sounds and webhooks alike.
+- **No I/O in the update.** Sound work goes onto its own queue, drained by a worker, so a state update never waits on audio.
+- **Monitors compare two updates.** `GameState` passes each monitor the previous update and the current one; with no previous update (startup, match change) nothing fires. So a starting item or the starting day/night plays nothing.

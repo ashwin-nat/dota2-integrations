@@ -1,6 +1,6 @@
 ---
 name: dota-rules
-description: Add, edit, remove, or debug rules in rules.json for the Soundbo app — triggers (item/ability cooldowns, item bought/lost, Midas charges, day/night, pause, hero death/respawn) mapped to actions (play sound, call webhook). Use when the user says things like "play X when I use BKB", "play a sound when I die", "why didn't my rule fire". Not for first-time install (use dota-setup).
+description: Add, edit, remove, or debug rules in rules.json for the Soundbo app — triggers (item/ability cooldowns, item bought/lost, Midas charges, day/night, pause, hero death/respawn) mapped to sounds. Use when the user says things like "play X when I use BKB", "play a sound when I die", "why didn't my rule fire". Not for first-time install (use dota-setup).
 ---
 
 # Soundbo rules
@@ -11,7 +11,6 @@ description: Add, edit, remove, or debug rules in rules.json for the Soundbo app
 
 ```json
 {
-  "id": "bkb_used",
   "monitor": { "type": "item", "target": "item_black_king_bar", "event": "COOLDOWN_STARTED" },
   "actions": [
     { "type": "play_sound", "clips": [{ "file": "media/yeahboi.mp3", "probability": 100, "volume": 25 }] }
@@ -41,10 +40,10 @@ Every action has `enabled` (default `true`). Use it to switch an action off with
      1. Grep `logs/soundbo.log*` (the log rotates, so include the backups) for `Hero abilities:` and read the names listed under each match. Keys look like `<hero>_<ability>`, e.g. `spectre_reality`.
      2. If the exact key is there, use it.
      3. If not, don't guess. Ask the user to start the app, open demo mode with that hero **as their own hero** (GSI only reports the player's hero, not allies or enemies), wait for the match to load, then come back. Then grep the log again for the exact key.
-3. **Pick the actions.** The field-by-field details are in `config.py`. Notes per action:
+3. **Pick the sound.** The field-by-field details are in `config.py`:
    - `play_sound`: `clips` is a list of `{file, probability, volume}`; one is picked at random by `probability` (ints that must sum to 100, so a single clip is `100`). Each `file` must exist on disk, relative to the project root; the app refuses to start otherwise. List `media/` and suggest existing files before inventing a path. `volume` is per clip (0-100) and is scaled by the global `sound.volume`.
-   - `webhook` (only set here: the editor shows webhooks read-only and can't add or change them): `endpoints` is a list of `{url, api_key, auth_type, timeout, cooldown}`; each `url` must be http(s). If you set `api_key`, also set `auth_type` (`bearer` / `header` / `query`). `cooldown` is in seconds, per endpoint, and stops repeated calls. A rule has at most one action of each type: use several `clips` for sound variants and several `endpoints` for multiple webhooks.
-4. **Pick an `id`**: snake_case, unique, describing the trigger (e.g. `blink_used`, `hero_killed`).
+   - A rule has at most one `play_sound`: several sounds are several `clips` of it. Sound is the only action type (webhooks were removed).
+4. **One rule per trigger.** A rule has no id: its trigger identifies it, and `rules.json` may only hold one rule per trigger (validation fails otherwise, naming the trigger as `item:item_black_king_bar:COOLDOWN_STARTED`). If the trigger already has a rule, add to it: another sound is another clip of its `play_sound` (rebalance `probability` to 100), another webhook another endpoint.
 
 ## When a rule fires
 
@@ -61,9 +60,9 @@ Nothing plays for a state that is already true when the app starts or a match is
 
 ## Other things to check
 
-- **One rule per trigger.** Two rules with the same monitor (`type` + `target` + `event`) make each action fire twice. Add actions to the existing rule instead of creating a second one.
+- **One rule per trigger** (see step 4). For reminders the schedule is the trigger: two `periodic` rules with the same `period`, `offset`, `min_time` and `max_time` are one trigger.
 - A rule whose actions are all disabled, or that has no actions, is skipped at startup. That is a fine way to keep a placeholder.
-- `blink` with event X and `item`/`item_blink` with the same event X are separate triggers, and both will fire. Don't create both.
+- `blink` with event X and `item`/`item_blink` with the same event X are the same trigger, so only one of them may exist.
 
 ## Editing and validating
 
@@ -77,17 +76,17 @@ Nothing plays for a state that is already true when the app starts or a match is
 4. Rules are compiled once at startup, so tell the user to restart the app.
 5. Finish by showing **every** rule in `rules.json` (not just the changed ones) as a markdown table, one row per rule, in file order:
 
-   | Rule | Trigger | Sound | Webhook |
-   |---|---|---|---|
-   | `bkb_used` | Black King Bar used (`item_black_king_bar`) | `piles.mp3` @ 25% | — |
-   | `daytime_started` | Day starts | `wow.mp3` @ 25% | — |
-   | `blink_ready` | Blink Dagger off cooldown | — | — |
+   | Trigger | Sound |
+   |---|---|
+   | Black King Bar used (`item_black_king_bar`) | `piles.mp3` @ 25% |
+   | Day starts | `wow.mp3` @ 25% |
+   | Blink Dagger off cooldown (`item_blink`) | — |
 
    - Trigger: plain English (e.g. "BKB used", "Hero dies", "Midas at 2 charges"), with the raw `target` key in backticks for item and ability rules.
    - Sound: file name without the `media/` prefix, plus the volume.
    - Disabled actions: show them struck through (`~~piles.mp3~~`).
-   - Rules with no enabled actions: show `—` in every action column.
-   - Mark rows added or changed in this session with **bold** ids.
+   - Rules with no enabled sound: show `—`.
+   - Mark rows added or changed in this session with a **bold** trigger.
 
 ## Debugging "my rule didn't fire"
 
@@ -95,5 +94,5 @@ Check in this order:
 1. Did validation pass? An invalid rule stops the app from starting; a missing sound file is only logged at startup and refused by the editor's Save.
 2. Is the `target` key right? Look it up again the same way as when adding a rule: the Cheats table for items, the `Hero abilities:` log line for abilities.
 3. Was the match in progress? Updates are ignored outside `DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`, which includes the pre-horn strategy phase.
-4. Grep `logs/soundbo.log` for the rule id. Every fired action is logged as `rule='<id>' ... -> play_sound` / `-> webhook`.
+4. Grep `logs/soundbo.log` for the trigger. Every fired action is logged as `trigger=<key> ... -> play_sound`, the key being `<type>:<target>:<event>` for items and abilities (`item:item_blink:COOLDOWN_STARTED`, Blink included), `<type>:<event>` for map and hero triggers, `periodic:<period>:<offset>:<min>:<max>` and `once:<time>` for reminders.
 5. For an ability: was it learned (level > 0)?

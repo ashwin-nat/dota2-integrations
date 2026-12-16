@@ -2,7 +2,7 @@
 
 ## Goal
 
-Receive Dota 2 GSI payloads, parse the parts we care about into typed state, and drive a rule engine that fires sound / webhook actions on game events.
+Receive Dota 2 GSI payloads, parse the parts we care about into typed state, and drive a rule engine that plays sounds on game events.
 
 ---
 
@@ -36,12 +36,12 @@ src/
 ├── rules/
 │   ├── config.py        # pydantic models for rules.json (rules, actions, AnyMonitor union)
 │   ├── monitor_config.py  # MonitorType, MonitorConfig base (build)
-│   ├── compiler.py      # compile_rules() -> CompiledRules (one monitor per rule)
+│   ├── compiler.py      # compile_rules() -> CompiledRules (one monitor per rule, one rule per trigger)
 │   ├── bus.py           # EventBus (topic router), Event
 │   ├── monitor_base.py  # StateSnapshot, EdgeMonitor, Edge, LevelMonitor, TargetedMonitor
 │   ├── item_monitors.py / ability_monitors.py / map_monitor.py / hero_monitor.py / periodic_monitor.py
 │   │                    # each holds the monitor's config model and the monitor class
-│   └── actions/         # ActionBinding + SoundExecutor / WebhookExecutor
+│   └── actions/         # ActionBinding + SoundExecutor
 └── sound/               # SoundManager
 ```
 
@@ -57,8 +57,7 @@ Dota 2 ──POST──► http_server ──queue──► ingest task ──�
                                                             └─ compiled.evaluate_all(prev, curr) ──► bus.emit(key)
 
 bus.emit(key)    ──► subscribed executors, in order:
-                       SoundExecutor    → its queue → worker (burst drop)
-                       WebhookExecutor  → its queue → worker (cooldown, POST in a task)
+                       SoundExecutor    → its queue → worker (chattiness filter)
 ```
 
 ---
@@ -82,7 +81,7 @@ class GameState:
 All dependencies are required constructor args, wired once at startup in `main.py`:
 
 ```python
-executors = [SoundExecutor(sound), WebhookExecutor()]
+executors = [SoundExecutor(sound, bus)]
 bus       = EventBus()
 compiled  = compile_rules(rules_config.rules, bus, {e.action_type: e for e in executors})
 state     = GameState(compiled, bus)
@@ -109,7 +108,7 @@ class Event:
     clock_time: int | None
 ```
 
-At compile time every enabled action is stored as an `ActionBinding` (`rule_id`, `monitor_type`, `event_name`, `action`) on the executor for its type, and each executor subscribes to the keys it holds. The executor logs the owning rule plus the event times before running an action, so the `rule_id` in the log is always the rule that owns the action. Each rule publishes under its own key (its id; config validation rejects duplicate ids), so each key has one rule and every action runs once, even when several rules watch the same trigger.
+At compile time every enabled action is stored as an `ActionBinding` (`event_key`, `monitor_type`, `event_name`, `action`) on the executor for its type, and each executor subscribes to the keys it holds. The executor logs the trigger (`trigger=<event_key>`) plus the event times before running an action. A rule has no id: its monitor's `event_key` names the trigger and is the key it publishes under, and config validation allows one rule per key, so each key has one rule and every action runs once.
 
 ---
 

@@ -43,7 +43,7 @@ class EdgeMonitor(ABC):
     runs_before_horn: bool = False
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
-        self._event_key = rule.id  # the bus key this monitor publishes under
+        self._event_key = rule.monitor.event_key  # the bus key this monitor publishes under
         self._bus = bus
 
     @final
@@ -216,6 +216,13 @@ class TargetedMonitorConfig(MonitorConfig):
     # Look up the classes declared for this type instead of the config's own (Blink rules use
     # the item classes); None means the config's `type`.
     uses_classes_of: ClassVar[MonitorType | None] = None
+
+    @property
+    def event_key(self) -> str:
+        """`<type>:<target>:<event>`. Blink is an item rule on item_blink with its own editor card,
+        so it uses the item type (the same trigger as an `item` rule on item_blink)."""
+        kind = self.uses_classes_of or self.type
+        return f"{kind}:{self.target}:{self.event}"
 
     def _create(self, bus: EventBus, rule: Rule) -> TargetedMonitor:
         return monitor_class(self.uses_classes_of or self.type, self.event, self.target)(rule, bus)

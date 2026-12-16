@@ -14,6 +14,10 @@ class MapMonitorConfig(MonitorConfig):
     type: Literal[MonitorType.MAP]
     event: Literal["DAYTIME_STARTED", "NIGHTTIME_STARTED", "PAUSED", "UNPAUSED"]
 
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.event}"
+
     def _create(self, bus: EventBus, rule: Rule) -> MapMonitor:
         return MapMonitor(rule, bus)
 

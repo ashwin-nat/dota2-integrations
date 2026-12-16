@@ -40,7 +40,7 @@ uv run python -m src.main
 
 Listens on `http://127.0.0.1:6969`. Configure Dota 2 to POST to this address (see below).
 
-Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload), and save. Webhooks can be set in `rules.json`; the editor shows them but doesn't edit them. Changes apply immediately without a restart.
+Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload), and save. Changes apply immediately without a restart.
 
 The ⏻ button at the top right turns the app off: it stops the server and frees the port, which is handy for the macOS app because it has no window to quit from.
 
@@ -48,10 +48,10 @@ The ⏻ button at the top right turns the app off: it stops the server and frees
 
 The **Friends & packs** tab shares sounds, soundboard clips and rules. Everyone keeps their own rules. For each friend or pack you can:
 
-- **Copy** a rule into yours. If you already have a sound for that trigger, you choose **Replace mine** (only the sound changes; your webhooks stay) or **Add as variant** (their sound joins yours as a variant, and one is picked at random).
+- **Copy** a rule into yours. If you already have a sound for that trigger, you choose **Replace mine** (their sound replaces yours) or **Add as variant** (their sound joins yours as a variant, and one is picked at random).
 - Turn on **Play their sounds too**. Their sounds then fill in triggers you don't have a sound for. Your own sound always wins, so two sounds never play at once.
 
-Webhooks (they can hold API keys) and logs always stay on your computer.
+Logs always stay on your computer.
 
 **The quick way: admins and listeners.** One or two people (the admins) add and edit the sounds through a shared Google Drive folder. Everyone else just listens, with nothing to install.
 
@@ -139,7 +139,7 @@ src/
 ├── main.py            # entry point — wires everything, runs the asyncio tasks
 ├── ingress/           # aiohttp server (POST /, GET /state, /record/save)
 ├── state/             # GameState — latest-snapshot store and typed parsers
-├── rules/             # rule config, compiler, EventBus, monitors, and the sound/webhook executors
+├── rules/             # rule config, compiler, EventBus, monitors, and the sound executor
 └── sound/             # SoundManager
 tests/                 # pytest (uv run pytest)
 tools/replay.py        # replay and step through recordings

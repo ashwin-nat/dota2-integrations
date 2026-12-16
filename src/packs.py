@@ -29,7 +29,7 @@ import certifi
 
 from src.config_ui.files import AUDIO_EXTENSIONS
 from src.media import media_dir, media_ref, resolve, unique_path
-from src.rules.config import ActionType, sound_only, sound_refs
+from src.rules.config import ActionType, sound_only, sound_refs, with_legacy_ids
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def export_pack(name: str) -> bytes:
     if RULES_PATH.exists():
         raw = json.loads(RULES_PATH.read_text(encoding="utf-8"))
         rules = raw["rules"] if isinstance(raw, dict) else raw
-    rules = sound_only(rules)
+    rules = with_legacy_ids(sound_only(rules))
     clips = json.loads(SOUNDBOARD_PATH.read_text(encoding="utf-8")).get("clips", []) if SOUNDBOARD_PATH.exists() else []
     refs = {f for r in rules for a in r["actions"] for f in sound_refs(a)}
     refs |= {c["file"] for c in clips}
@@ -88,22 +88,17 @@ def _library_contents(folder: Path) -> tuple[dict, list[Path]]:
             logger.warning(f"Library: skipping {path.name}: {e}")
     rules: list = []
     seen_rules: set[str] = set()
-    ids: set[str] = set()
     clips: list = []
     seen_clips: set[str] = set()
     for person in people:
         for r in person.get("rules", []):
-            # Only sounds: webhooks stay on the owner's computer
+            # Only sounds: files from older versions can still hold lights or webhooks
             sounds = [a for a in r.get("actions", []) if a.get("type") == ActionType.PLAY_SOUND]
             key = json.dumps([r.get("monitor"), sorted(f for a in sounds for f in sound_refs(a))], sort_keys=True)
             if not sounds or key in seen_rules:
                 continue
             seen_rules.add(key)
-            rule_id, n = str(r.get("id")), 2
-            while rule_id in ids:
-                rule_id, n = f"{r.get('id')}_{n}", n + 1
-            ids.add(rule_id)
-            rules.append({**r, "id": rule_id, "actions": sounds})
+            rules.append({**r, "actions": sounds})
         for c in person.get("soundboard", []):
             if isinstance(c, dict) and c.get("file") and c["file"] not in seen_clips:
                 seen_clips.add(c["file"])
@@ -119,7 +114,7 @@ def _library_contents(folder: Path) -> tuple[dict, list[Path]]:
         # The newest change by anyone; the same on every admin's computer, so the zip is too
         "created": max((p.get("updated") or "" for p in people), default=""),
         "people": [p.get("name") for p in people],
-        "rules": rules, "soundboard": clips,
+        "rules": with_legacy_ids(rules), "soundboard": clips,
     }
     return meta, files
 

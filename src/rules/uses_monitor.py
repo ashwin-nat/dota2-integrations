@@ -40,6 +40,7 @@ class UsesMonitor:
         # one built in an earlier match works in the next
         self._monitors: dict[str, EdgeMonitor] = {}
         self._used: list[tuple[str, str]] = []  # casts in the update being run, filled by _on_cast
+        self._cast_targets: dict[str, tuple[str, str]] = {}  # each cast monitor's event key -> (kind, name)
 
     def run(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
         """Run every cast monitor on the two updates and publish one Use event per cast."""
@@ -67,21 +68,21 @@ class UsesMonitor:
         # `ability` / `item` COOLDOWN_STARTED trigger would have (no actions, never saved). build()
         # picks the class for the target (Blink, wards, Charge of Darkness get their own).
         rule = Rule.model_validate({
-            "id": key,
             "monitor": {"type": kind, "target": name, "event": "COOLDOWN_STARTED"},
             "actions": [],
         })
-        # It publishes on the private bus, so its casts reach only _on_cast, never sounds or webhooks
+        # It publishes on the private bus, so its casts reach only _on_cast, never sounds
         # A monitor built mid-match (an item bought, a spell invoked) compares this update with
         # the previous one at once, so a spell Invoker invoked and cast between them counts.
         monitor = rule.monitor.build(self._casts, rule)
         self._monitors[key] = monitor
-        self._casts.subscribe(key, self._on_cast)
+        event_key = rule.monitor.event_key
+        self._cast_targets[event_key] = (kind, name)
+        self._casts.subscribe(event_key, self._on_cast)
 
     def _on_cast(self, event: Event) -> None:
         """A cast monitor fired: note the cast."""
-        kind, name = event.key.split(":", 1)
-        self._used.append((kind, name))
+        self._used.append(self._cast_targets[event.key])
 
 
 def _targets(snap: StateSnapshot) -> list[tuple[str, str]]:

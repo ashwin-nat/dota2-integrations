@@ -34,6 +34,14 @@ class MonitorConfig(BaseModel):
     """
     type: MonitorType
 
+    @property
+    @abstractmethod
+    def event_key(self) -> str:
+        """The trigger, as a string: equal for two rules on the same trigger, and the bus key
+        its monitor publishes under. Built from `type` and whatever else tells this config's
+        triggers apart (event, target, buff, schedule). `triggerKey` in the editor's app.js
+        must agree (tests/test_event_keys.py checks it)."""
+
     def build(self, bus: EventBus, rule: Rule) -> EdgeMonitor:
         """Create the runtime monitor for `rule`, tagged with its type.
 

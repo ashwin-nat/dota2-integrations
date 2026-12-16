@@ -17,7 +17,7 @@ A = TypeVar("A", bound=BaseAction)
 @dataclass(frozen=True)
 class ActionBinding(Generic[A]):
     """An enabled action plus the details of the rule it came from."""
-    rule_id: str
+    event_key: str  # the trigger the action fired on (its rule's monitor.event_key)
     monitor_type: MonitorType
     event_name: str
     action: A
@@ -26,7 +26,7 @@ class ActionBinding(Generic[A]):
 def describe(binding: ActionBinding[Any], event: Event) -> str:
     """Log context for an action firing: the owning rule plus the event times."""
     return (
-        f"rule={binding.rule_id!r} monitor={binding.monitor_type} event={binding.event_name} "
+        f"trigger={binding.event_key} monitor={binding.monitor_type} event={binding.event_name} "
         f"game_time={event.game_time} clock_time={event.clock_time}"
     )
 

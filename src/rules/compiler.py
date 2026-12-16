@@ -45,29 +45,28 @@ def compile_rules(
     """Build one monitor per rule, register its enabled actions on the executors, and subscribe them.
     The built-in uses monitor (stats) is always added, in `builtin`.
 
-    Every rule publishes under its own key (its id), so each key has exactly one monitor and
-    one list of actions. Rules on the same trigger just get separate monitors, and every action
-    still runs once. `RulesConfig` rejects duplicate ids in rules.json, but followed friends'
-    rules are added without that check, so a repeated id is skipped here with a warning
-    (the first rule with the id wins).
+    Every rule publishes under its trigger's event key, so each key has exactly one monitor and
+    one list of actions. `RulesConfig` rejects two rules on one trigger, but rules built in code
+    skip that check, so a repeated trigger is skipped here with a warning (the first rule wins).
     """
     compiled = CompiledRules()
-    seen_ids: set[str] = set()
+    seen_keys: set[str] = set()
 
     for rule in rules:
         m = rule.monitor
         actions = [a for a in rule.actions if a.enabled]
         if not actions:
             continue
-        if rule.id in seen_ids:
-            logger.warning(f"Skipping rule {rule.id!r}: another rule already has this id")
+        key = m.event_key
+        if key in seen_keys:
+            logger.warning(f"Skipping a second rule on {key}: only the first rule on a trigger is used")
             continue
-        seen_ids.add(rule.id)
+        seen_keys.add(key)
         monitor = m.build(bus, rule)
         compiled.monitors.append(monitor)
         for action in actions:
             executors[action.type].register(
-                rule.id, ActionBinding(rule.id, m.type, m.event, action)
+                key, ActionBinding(key, m.type, m.event, action)
             )
 
     # Built in, for the stats: publishes every spell and item use (no actions, not in rules.json)

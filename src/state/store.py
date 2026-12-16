@@ -37,8 +37,8 @@ class GameState:
 
     def update(self, data: dict):
         # This method is synchronous. Only CPU-bound operations (parsing, diffing,
-        # state comparisons) belong here. For I/O-bound work such as playing sounds
-        # or calling webhooks, monitors must emit an event onto the EventBus and
+        # state comparisons) belong here. For I/O-bound work
+        # (playing sounds), monitors must emit an event onto the EventBus and
         # let the action executors handle it (their workers run the async parts).
         self._version += 1
         self.raw = data

@@ -29,6 +29,10 @@ class HeroMonitorConfig(MonitorConfig):
     type: Literal[MonitorType.HERO]
     event: Literal["HERO_KILLED", "HERO_RESPAWNED"]
 
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.event}"
+
     def _create(self, bus: EventBus, rule: Rule) -> HeroAliveMonitor:
         return HeroAliveMonitor(rule, bus)
 
@@ -52,6 +56,10 @@ class HeroBoolMonitorConfig(MonitorConfig):
     def event(self) -> str:
         return f"{self.field.upper()}_{'TRUE' if self.value else 'FALSE'}"
 
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.event}"
+
     def _create(self, bus: EventBus, rule: Rule) -> HeroBoolMonitor:
         return HeroBoolMonitor(rule, bus)
 
@@ -73,6 +81,10 @@ class HeroIntMonitorConfig(MonitorConfig):
     @property
     def event(self) -> str:
         return f"{self.field.upper()}_RISES"
+
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.event}"
 
     def _create(self, bus: EventBus, rule: Rule) -> HeroIntMonitor:
         return HeroIntMonitor(rule, bus)

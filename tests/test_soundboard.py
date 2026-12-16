@@ -27,7 +27,7 @@ async def test_deleting_a_clip_changes_the_rules_but_keeps_the_file(tmp_path, mo
     ]}))
     rules_path = tmp_path / "rules.json"
     rules_path.write_text(json.dumps({"rules": [
-        {"id": "two", "monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [
+        {"monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [
             {"type": "play_sound", "clips": [_clip("media/a.mp3", 70), _clip("media/b.mp3", 30)]},
         ]},
     ]}))

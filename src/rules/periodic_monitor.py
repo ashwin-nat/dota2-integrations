@@ -31,6 +31,13 @@ class PeriodicMonitorConfig(MonitorConfig):
     def event(self) -> str:
         return "TICK"
 
+    @property
+    def event_key(self) -> str:
+        """The schedule: `periodic:<period>:<offset>:<min_time>:<max_time>`, `-` for no limit."""
+        min_time = "-" if self.min_time is None else self.min_time
+        max_time = "-" if self.max_time is None else self.max_time
+        return f"{self.type}:{self.period}:{self.offset}:{min_time}:{max_time}"
+
     def _create(self, bus: EventBus, rule: Rule) -> PeriodicMonitor:
         return PeriodicMonitor(rule, bus)
 
@@ -80,6 +87,10 @@ class OnceMonitorConfig(MonitorConfig):
     @property
     def event(self) -> str:
         return "TICK"
+
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.time}"
 
     def _create(self, bus: EventBus, rule: Rule) -> OnceMonitor:
         return OnceMonitor(rule, bus)

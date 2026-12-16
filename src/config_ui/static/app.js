@@ -75,7 +75,7 @@ const S = {
   itemQuery: "",
   heroQuery: "",
   heroAttr: null,
-  newRuleIds: new Set(),
+  newRules: new Set(), // rules added since the last save, dropped on save if they still have no action
   clips: [],          // soundboard.json clips (saved immediately, not via the Save button)
   maxClip: 5.2,
   clipQuery: "",
@@ -179,39 +179,34 @@ async function loadAll() {
 const isBlink = (m) => m.type === "blink";
 const monitorTarget = (m) => (m.type === "midas" ? "item_hand_of_midas" : isBlink(m) ? "item_blink" : m.target);
 
-const periodicKey = (m) => [m.period, m.offset ?? 0, m.min_time ?? null, m.max_time ?? null].join("|");
-
-function sameMonitor(a, b) {
-  const norm = (m) => (isBlink(m) ? { type: "item", target: "item_blink", event: m.event } : m);
-  a = norm(a); b = norm(b);
-  if (a.type === "periodic" || b.type === "periodic") return a.type === b.type && periodicKey(a) === periodicKey(b);
-  if (a.type === "once" || b.type === "once") return a.type === b.type && a.time === b.time;
-  return a.type === b.type && (a.target || "") === (b.target || "") && (a.buff || "") === (b.buff || "") && a.event === b.event;
+// The trigger as the backend names it (`event_key` of the monitor's config): only one rule may have it.
+// tests/test_event_keys.py checks the two give the same string.
+function triggerKey(m) {
+  if (m.type === "periodic") return `periodic:${m.period}:${m.offset ?? 0}:${m.min_time ?? "-"}:${m.max_time ?? "-"}`;
+  if (m.type === "once") return `once:${m.time}`;
+  if (m.type === "hero_buff") return `hero_buff:${m.buff}:${m.event ?? "STACK_GAINED"}`;
+  if (m.type === "hero_bool") return `hero_bool:${m.field.toUpperCase()}_${m.value === false ? "FALSE" : "TRUE"}`;
+  if (m.type === "hero_int") return `hero_int:${m.field.toUpperCase()}_RISES`;
+  if (m.type === "map" || m.type === "hero") return `${m.type}:${m.event}`;
+  // Blink has its own card but is an item rule on item_blink
+  return `${isBlink(m) ? "item" : m.type}:${monitorTarget(m)}:${m.event}`;
 }
 
-const rulesFor = (monitor) => S.config.rules.filter((r) => sameMonitor(r.monitor, monitor));
+const ruleFor = (monitor) => S.config.rules.find((r) => triggerKey(r.monitor) === triggerKey(monitor));
+const rulesFor = (monitor) => S.config.rules.filter((r) => triggerKey(r.monitor) === triggerKey(monitor));
 const activeActions = (r) => r.actions.filter((a) => a.enabled !== false);
 
 function rulesForTarget(target) {
   return S.config.rules.filter((r) => monitorTarget(r.monitor) === target && activeActions(r).length);
 }
 
-function ruleIdFor(monitor) {
-  const target = (monitor.target || (monitor.buff ? monitor.buff.replace(/^modifier_/, "") : monitor.field ? "hero" : monitor.type)).replace(/^item_/, "");
-  const suffix = {
-    ITEM_ACQUIRED: "bought", BUYBACK_COOLDOWN_RISES: "buyback_used", COOLDOWN_STARTED: "used", COOLDOWN_READY: "ready", ITEM_LOST: "lost",
-  }[monitor.event] || monitor.event.toLowerCase();
-  let id = `${target}_${suffix}`;
-  for (let n = 2; S.config.rules.some((r) => r.id === id); n++) id = `${target}_${suffix}_${n}`;
-  return id;
-}
-
+// The rule on this trigger, added (with no actions yet) if there is none
 function ensureRule(monitor) {
-  let rule = rulesFor(monitor)[0];
+  let rule = ruleFor(monitor);
   if (!rule) {
-    rule = { id: ruleIdFor(monitor), monitor: { ...monitor }, actions: [] };
+    rule = { monitor: { ...monitor }, actions: [] };
     S.config.rules.push(rule);
-    S.newRuleIds.add(rule.id);
+    S.newRules.add(rule);
   }
   return rule;
 }
@@ -263,7 +258,7 @@ function parseClock(text) {
   const sec = (+(m[2] || 0)) * 60 + +m[3];
   return m[1] ? -sec : sec;
 }
-const reminderPreset = (m) => REMINDER_PRESETS.find((p) => sameMonitor({ type: "periodic", ...p.monitor }, m));
+const reminderPreset = (m) => REMINDER_PRESETS.find((p) => triggerKey({ type: "periodic", ...p.monitor }) === triggerKey(m));
 
 // The first few clock times this reminder fires at, as the backend computes them
 function reminderTimes(m, count = 4) {
@@ -282,19 +277,14 @@ function reminderSummary(m) {
   return `Every ${clock(m.period)}${shift}${range ? `, ${range}` : ""}`;
 }
 
+// A preset opens the reminder on its schedule (one rule per schedule), added if there is none.
+// A custom timer is always a new one: it starts on the first schedule no reminder has (5:00, 6:00, ...).
 function addReminder(preset) {
-  const monitor = { type: "periodic", period: 300, offset: 0, min_time: 0, max_time: null, ...preset?.monitor };
-  let rule = preset && rulesFor(monitor)[0];
-  if (!rule) {
-    const base = `reminder_${preset?.id || "custom"}`;
-    let id = base;
-    for (let n = 2; S.config.rules.some((r) => r.id === id); n++) id = `${base}_${n}`;
-    rule = { id, monitor, actions: [] };
-    S.config.rules.push(rule);
-    S.newRuleIds.add(id);
-  }
+  let monitor = { type: "periodic", period: 300, offset: 0, min_time: 0, max_time: null, ...preset?.monitor };
+  while (!preset && ruleFor(monitor)) monitor = { ...monitor, period: monitor.period + 60 };
+  const rule = ensureRule(monitor);
   S.tab = "events";
-  select({ kind: "reminder", key: rule.id });
+  select({ kind: "reminder", rule });
 }
 
 // ---- Dirty / save ----
@@ -305,7 +295,7 @@ function markDirty() {
 
 function cleanedConfig() {
   // Drop rules created in this session that ended up with no actions.
-  const rules = S.config.rules.filter((r) => r.actions.length || !S.newRuleIds.has(r.id));
+  const rules = S.config.rules.filter((r) => r.actions.length || !S.newRules.has(r));
   return { ...S.config, rules };
 }
 
@@ -341,11 +331,12 @@ function describeChanges() {
     add("Soundboard chattiness", `${Math.round((was.sound?.drop_ratio ?? 0) * 100)}% / ${was.sound?.min_interval ?? 0} s → ${Math.round(now.sound.drop_ratio * 100)}% / ${now.sound.min_interval} s`);
   }
 
-  const wasRules = new Map((was.rules || []).map((r) => [r.id, r]));
-  const nowRules = new Map(now.rules.map((r) => [r.id, r]));
+  // A reminder whose schedule changed shows as one deleted and one new: it is another trigger
+  const wasRules = new Map((was.rules || []).map((r) => [triggerKey(r.monitor), r]));
+  const nowRules = new Map(now.rules.map((r) => [triggerKey(r.monitor), r]));
   const title = (r) => describeTrigger(r.monitor).title;
-  for (const [id, r] of nowRules) {
-    const old = wasRules.get(id);
+  for (const [key, r] of nowRules) {
+    const old = wasRules.get(key);
     if (!old) { add(`New rule: ${title(r)}`, r.actions.map(actionText).join(", "), r.monitor); continue; }
     const parts = [];
     if (!same(old.monitor, r.monitor)) parts.push(`trigger ${title(old)} → ${title(r)}`);
@@ -354,13 +345,13 @@ function describeChanges() {
       parts.push(`actions: ${o.join(", ") || "none"} → ${n.join(", ") || "none"}`);
     }
     for (const k of Object.keys({ ...old, ...r })) {
-      if (k === "id" || k === "monitor" || k === "actions" || same(old[k], r[k])) continue;
+      if (k === "monitor" || k === "actions" || same(old[k], r[k])) continue;
       parts.push(`${k}: ${JSON.stringify(old[k] ?? null)} → ${JSON.stringify(r[k] ?? null)}`);
     }
     if (parts.length) add(`Edited rule: ${title(r)}`, parts.join("; "), r.monitor);
   }
-  for (const [id, r] of wasRules) if (!nowRules.has(id)) add(`Deleted rule: ${title(r)}`, r.actions.map(actionText).join(", "), r.monitor);
-  const common = (m, other) => [...m.keys()].filter((id) => other.has(id));
+  for (const [key, r] of wasRules) if (!nowRules.has(key)) add(`Deleted rule: ${title(r)}`, r.actions.map(actionText).join(", "), r.monitor);
+  const common = (m, other) => [...m.keys()].filter((key) => other.has(key));
   if (!same(common(wasRules, nowRules), common(nowRules, wasRules))) add("Rule order", "changed");
 
   if (!out.length) add("Other settings", "changed");
@@ -438,8 +429,32 @@ function locToText(loc) {
   return loc.join(" › ") || "Config";
 }
 
+// Triggers with more than one rule (only a reminder moved onto another's schedule can do that),
+// as "Reminder · Wisdom runes (Every 7:00, 30 s early)"; the backend would refuse the save
+function sharedTriggers(rules) {
+  const seen = new Set();
+  const shared = new Map();
+  for (const r of rules) {
+    const key = triggerKey(r.monitor);
+    if (seen.has(key)) {
+      const d = describeTrigger(r.monitor);
+      shared.set(key, d.sub ? `${d.title} (${d.sub})` : d.title);
+    }
+    seen.add(key);
+  }
+  return [...shared.values()];
+}
+
 async function save() {
   const config = cleanedConfig();
+  const shared = sharedTriggers(config.rules);
+  if (shared.length) {
+    renderStatus("Couldn't save", "err");
+    toast(h("div", {}, h("strong", {}, "Two reminders play at the same times:"),
+      h("ul", {}, shared.map((t) => h("li", {}, t))),
+      "Change one's schedule, or add its sound to the other as a variant and delete it."), "err", 9000);
+    return;
+  }
   $("#save").disabled = true;
   renderStatus("Saving…");
   try {
@@ -447,7 +462,9 @@ async function save() {
     // Re-read so we mirror exactly what the server wrote (defaults filled in).
     S.config = await api("/api/config");
     S.saved = JSON.stringify(S.config);
-    S.newRuleIds.clear();
+    S.newRules.clear();
+    // The open reminder is a rule object of the old copy: point it at the same trigger in the new one
+    if (S.selection?.kind === "reminder") S.selection.rule = ruleFor(S.selection.rule.monitor);
     renderStatus();
     toast("Saved. Your rules are live, no restart needed.", "ok");
     render();
@@ -708,7 +725,7 @@ function visibleRules() {
     if (S.onlyMissing && !brokenRule(r)) return false;
     if (!q) return true;
     const d = describeTrigger(r.monitor);
-    const text = [r.id, d.title, d.sub, ...r.actions.flatMap((a) => (a.type === "play_sound" ? a.clips.map((c) => fileName(c.file)) : a.type === "webhook" ? a.endpoints.map((e) => e.url) : []))];
+    const text = [d.title, d.sub, ...r.actions.flatMap((a) => a.clips.map((c) => fileName(c.file)))];
     return text.some((t) => t && t.toLowerCase().includes(q));
   });
   return sortRules(rules, S.listPrefs.ruleSort);
@@ -816,11 +833,7 @@ const soundChips = (a) => a.clips.map((c) => {
 
 function ruleRow(r) {
   const d = describeTrigger(r.monitor);
-  const acts = r.actions.flatMap((a) => {
-    const off = a.enabled === false ? "off" : "";
-    if (a.type === "play_sound") return soundChips(a);
-    return [h("span", { class: `chip ${off}`, title: a.endpoints.map((e) => e.url).join("\n") }, a.endpoints.length > 1 ? `⇢ ${a.endpoints.length} webhooks` : "⇢ webhook")];
-  });
+  const acts = r.actions.flatMap(soundChips);
   // A div, not a button: the sound chips hold their own preview buttons
   return h("div", {
     class: `rule-row ${activeActions(r).length ? "" : "inactive"}`,
@@ -864,7 +877,7 @@ function jumpTo(monitor, rule) {
     select({ kind: "buff", key: monitor.buff, event: monitor.event });
   } else if (isReminder(monitor)) {
     S.tab = "events";
-    select({ kind: "reminder", key: (rule || rulesFor(monitor)[0])?.id });
+    select({ kind: "reminder", rule: rule || ruleFor(monitor) });
   } else {
     S.tab = "events";
     select({ kind: "game", key: `${monitor.type}:${monitor.event}` });
@@ -980,18 +993,18 @@ function renderBuffs() {
 
 function renderEvents() {
   const reminders = S.config.rules.filter((r) => isReminder(r.monitor));
-  const card = ({ key, glyph, label, sub, n, onclick }) => h("button", {
-    class: `event-card ${n ? "has-rules" : ""} ${S.selection?.kind === "reminder" && S.selection.key === key ? "selected" : ""}`, onclick,
+  const card = ({ rule, glyph, label, sub, n, onclick }) => h("button", {
+    class: `event-card ${n ? "has-rules" : ""} ${S.selection?.kind === "reminder" && S.selection.rule === rule ? "selected" : ""}`, onclick,
   }, h("span", { class: "glyph" }, glyph), h("span", {}, h("div", { class: "t" }, label), h("div", { class: "s" }, sub)), n ? h("span", { class: "badge" }, `${n} ⚡`) : null);
   const reminderSection = [
     h("div", { class: "section-title" }, "Reminders", h("span", { class: "count" }, reminders.length)),
     h("p", { class: "hint" }, "Play a sound on the game clock: stack camps, runes, lotus, or your own timer, repeating or just once."),
     reminders.length ? h("div", { class: "event-grid" }, reminders.map((r) => {
       const d = describeTrigger(r.monitor);
-      return card({ key: r.id, glyph: d.glyph, label: d.title.replace(/^Reminder · /, ""), sub: d.sub, n: activeActions(r).length, onclick: () => select({ kind: "reminder", key: r.id }) });
+      return card({ rule: r, glyph: d.glyph, label: d.title.replace(/^Reminder · /, ""), sub: d.sub, n: activeActions(r).length, onclick: () => select({ kind: "reminder", rule: r }) });
     })) : null,
     h("div", { class: "reminder-add" }, h("span", { class: "hint" }, "Add:"),
-      REMINDER_PRESETS.filter((p) => !reminders.some((r) => sameMonitor(r.monitor, { type: "periodic", ...p.monitor })))
+      REMINDER_PRESETS.filter((p) => !ruleFor({ type: "periodic", ...p.monitor }))
         .map((p) => h("button", { class: "btn btn-sm", title: p.sub, onclick: () => addReminder(p) }, `${p.glyph} ${p.label}`)),
       h("button", { class: "btn btn-sm", onclick: () => addReminder(null) }, "⏰ Custom timer")),
   ];
@@ -1664,9 +1677,9 @@ const soundFiles = (r) => soundClips(r).map((c) => c.file).sort().join("|");
 // A sound the shared folder doesn't have: the rule can't be copied
 const brokenRule = (r) => soundClips(r).some((c) => !hasMedia(c.file));
 const hasSound = (r) => r.actions.some((a) => a.type === "play_sound" && a.enabled !== false);
-const haveRule = (rule) => S.config.rules.some((r) => sameMonitor(r.monitor, rule.monitor) && soundFiles(r) === soundFiles(rule));
+const haveRule = (rule) => S.config.rules.some((r) => triggerKey(r.monitor) === triggerKey(rule.monitor) && soundFiles(r) === soundFiles(rule));
 // One of your rules already plays a different sound on this trigger
-const clashingRules = (rule) => S.config.rules.filter((r) => sameMonitor(r.monitor, rule.monitor) && hasSound(r) && soundFiles(r) !== soundFiles(rule));
+const clashingRules = (rule) => S.config.rules.filter((r) => triggerKey(r.monitor) === triggerKey(rule.monitor) && hasSound(r) && soundFiles(r) !== soundFiles(rule));
 
 function copyFriendRules(friend, rules, { replace = false, merge = false } = {}) {
   // All or nothing: a rule whose sound isn't in your library could never play
@@ -1677,29 +1690,29 @@ function copyFriendRules(friend, rules, { replace = false, merge = false } = {})
   }
   for (const rule of rules) {
     const copy = structuredClone(rule);
-    if (replace) {
-      // Swap only the sounds; your webhooks on that trigger stay
-      const mine = clashingRules(rule);
-      for (const r of mine) r.actions = r.actions.filter((a) => a.type !== "play_sound");
-      mine[0].actions.unshift(...copy.actions.filter((a) => a.type === "play_sound"));
+    // One rule per trigger: yours, or one copied earlier in this batch
+    const mine = ruleFor(rule.monitor);
+    if (!mine) {
+      delete copy.id; // friends on older versions still write one
+      S.config.rules.push(copy);
       continue;
     }
-    if (merge) {
-      // Keep your sound and add theirs to it as variants (one action holds every sound of a trigger)
-      const mine = clashingRules(rule)[0].actions.find((a) => a.type === "play_sound" && a.enabled !== false);
-      for (const clip of soundClips(copy)) {
-        if (mine.clips.some((c) => c.file === clip.file)) continue;
-        addClipVariant(mine.clips);
-        Object.assign(mine.clips[mine.clips.length - 1], { file: clip.file, volume: clip.volume });
-      }
+    const theirs = copy.actions.find((a) => a.type === "play_sound" && a.enabled !== false);
+    if (!theirs) continue;
+    const myIndex = mine.actions.findIndex((a) => a.type === "play_sound");
+    const mySound = mine.actions[myIndex];
+    if (replace || !mySound || mySound.enabled === false) {
+      // Swap the sound for theirs
+      if (myIndex === -1) mine.actions.unshift(theirs);
+      else mine.actions[myIndex] = theirs;
       continue;
     }
-    // Prefixed with the friend's name so it never clashes with a rule of yours
-    const base = `${friend.name}/${rule.id}`;
-    let id = base;
-    for (let n = 2; S.config.rules.some((r) => r.id === id); n++) id = `${base}_${n}`;
-    copy.id = id;
-    S.config.rules.push(copy);
+    // Keep your sound and add theirs to it as variants (one action holds every sound of a trigger)
+    for (const clip of theirs.clips) {
+      if (mySound.clips.some((c) => c.file === clip.file)) continue;
+      addClipVariant(mySound.clips);
+      Object.assign(mySound.clips[mySound.clips.length - 1], { file: clip.file, volume: clip.volume });
+    }
   }
   markDirty();
   render();
@@ -2274,11 +2287,10 @@ function renderInspector() {
 
   let head, events, warn, timing;
   if (sel.kind === "reminder") {
-    const rule = S.config.rules.find((r) => r.id === sel.key);
+    const rule = S.config.rules.includes(sel.rule) ? sel.rule : null;
     if (!rule) { S.selection = null; renderInspector(); return; }
     const d = describeTrigger(rule.monitor);
     head = { title: d.title.replace(/^Reminder · /, ""), glyph: d.glyph, sub: "Reminder" };
-    // Each reminder is its own rule (the compiler keys periodic monitors per rule), even on a shared schedule
     events = [{ event: "TICK", label: "Timer", desc: rule.monitor.type === "once" ? "When the game clock reaches this time, this plays." : "Each time the timer comes round, this plays.", monitor: rule.monitor, rule }];
     timing = renderReminderTiming(rule);
   } else if (sel.kind === "item") {
@@ -2344,19 +2356,22 @@ const addSoundButton = (add, existing) => h("button", { class: "btn btn-sm", dis
   title: existing ? "Add another sound to this one as a variant" : "Play a sound",
   onclick: () => existing ? add(null, () => addClipVariant(existing.clips)) : add({ type: "play_sound", enabled: true, clips: [{ file: S.media[0].file, probability: 100, volume: 50 }] }) }, icon("sound"), existing ? "Sound (variant)" : "Sound");
 
-// The schedule a reminder had before Repeats was flipped, so flipping it back restores it
-const otherSchedule = new Map();
+// The schedule a reminder had before Repeats was flipped, so flipping it back restores it (keyed by the rule)
+const otherSchedule = new WeakMap();
 
 function renderReminderTiming(rule) {
   const m = rule.monitor;
   const changed = () => { markDirty(); render(); };
+  // Two reminders on one schedule would be two rules on one trigger, which Save refuses
+  const twin = S.config.rules.find((r) => r !== rule && triggerKey(r.monitor) === triggerKey(m));
+  const twinWarning = twin ? h("div", { class: "insp-warn", style: { margin: "8px 0 0" } }, "Another reminder already plays at these times. Change this one, or add its sound to that one as a variant: Save won't keep two on one schedule.") : null;
   const repeats = h("label", { class: "toggle" },
     h("input", { type: "checkbox", checked: m.type === "periodic", onchange: (e) => {
       const fallback = e.target.checked
         ? { type: "periodic", period: 300, offset: 0, min_time: 0, max_time: null }
         : { type: "once", time: reminderTimes(m).find((t) => t > 0) ?? 300 };
-      const next = otherSchedule.get(rule.id) || fallback;
-      otherSchedule.set(rule.id, m);
+      const next = otherSchedule.get(rule) || fallback;
+      otherSchedule.set(rule, m);
       rule.monitor = next;
       changed();
     } }),
@@ -2372,7 +2387,7 @@ function renderReminderTiming(rule) {
             changed();
           } }),
         h("span", { class: "hint" }, "game clock")),
-      h("p", { class: "hint" }, `Plays once at ${clock(m.time)}, each match.`));
+      h("p", { class: "hint" }, `Plays once at ${clock(m.time)}, each match.`), twinWarning);
   }
   const clockInput = (label, key, { required = false, hint } = {}) => h("div", { class: "field" }, h("span", { class: "lbl" }, label),
     h("input", { type: "text", inputmode: "numeric", placeholder: required ? "m:ss" : "any", value: m[key] == null ? "" : clock(m[key]), "aria-label": label, class: "clock-input",
@@ -2397,7 +2412,7 @@ function renderReminderTiming(rule) {
     h("div", { class: "field", title: "Shift each reminder so you have time to act (up to 59 s)" }, h("span", { class: "lbl" }, "Shift"), secs, dir),
     clockInput("From", "min_time", { hint: "game clock, blank = from the start" }),
     clockInput("Until", "max_time", { hint: "blank = all game" }),
-    h("p", { class: "hint" }, times.length ? `Plays at ${times.map(clock).join(", ")}${m.max_time == null || times.length === 4 ? "…" : ""}` : "This range never fires."));
+    h("p", { class: "hint" }, times.length ? `Plays at ${times.map(clock).join(", ")}${m.max_time == null || times.length === 4 ? "…" : ""}` : "This range never fires."), twinWarning);
 }
 
 function renderEventBody(ev) {
@@ -2413,8 +2428,8 @@ function renderEventBody(ev) {
   const removeRules = () => {
     for (const r of rules) {
       S.config.rules.splice(S.config.rules.indexOf(r), 1);
-      S.newRuleIds.delete(r.id);
-      otherSchedule.delete(r.id);
+      S.newRules.delete(r);
+      otherSchedule.delete(r);
     }
     if (ev.rule) S.selection = null; // a reminder's panel has nothing left to show
     changed();
@@ -2588,12 +2603,7 @@ function renderAction(rule, a, monitor, changed) {
     });
     return card;
   }
-
-  // webhook: set in rules.json only; shown read-only and saved back unchanged
-  const urls = a.endpoints.map((e) => e.url);
-  return h("div", { class: cls, title: urls.join("\n") },
-    h("div", { class: "action-head" }, h("span", { class: "kind" },
-      `⇢ ${a.endpoints.length > 1 ? `Calls ${a.endpoints.length} webhooks` : "Calls a webhook"}${a.enabled === false ? " (off)" : ""}, set in rules.json`)));
+  return null; // play_sound is the only action type
 }
 
 loadAll().catch((e) => toast(`Couldn't load config: ${e.message}`, "err", 10000));

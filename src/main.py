@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import copy
 import json
 import logging
 import threading
@@ -7,7 +8,7 @@ import urllib.request
 import os
 import sys
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +23,8 @@ from src.ingress.http_server import BASE_URL, PORT, PortInUse, serve
 from src.log_setup import setup_logging
 from src.recorder import Recorder
 from src.rules import RulesConfig, compile_rules
-from src.rules.actions import ActionExecutor, SoundExecutor, WebhookExecutor
+from src.rules.config import event_key_of
+from src.rules.actions import ActionExecutor, SoundExecutor
 from src.rules.actions.sound import CLIP_PLAYED_KEY
 from src.rules.bus import EventBus
 from src.rules.uses_monitor import USES_KEY
@@ -84,7 +86,7 @@ async def main(
     bus = EventBus(history_size=DEBUG_EVENT_HISTORY if debug else 0)
     sound_executor = SoundExecutor(sound, bus, dump_filter=dump_filter)
     sound_executor.configure_filter(rules_config.sound.drop_ratio, rules_config.sound.min_interval)
-    executors: list[ActionExecutor] = [sound_executor, WebhookExecutor()]
+    executors: list[ActionExecutor] = [sound_executor]
     executor_by_type = {e.action_type: e for e in executors}
     compiled = compile_rules(rules_config.rules, bus, executor_by_type)
     state = GameState(compiled, bus)
@@ -237,9 +239,12 @@ APP_DIR_NAME = "Soundbo"
 OLD_APP_DIR_NAME = "dota2-integrations"
 
 
-def _strip_lights(path: Path) -> None:
-    """TEMPORARY: remove light actions, and the rules left with none, from a rules.json made before
-    lights were removed, after keeping a copy of it. Delete once every friend has run this version.
+_REMOVED_ACTIONS = ("light", "reset_light", "webhook")
+
+
+def _strip_removed_actions(path: Path) -> None:
+    """TEMPORARY: remove light and webhook actions, and the rules left with none, from a rules.json
+    made before they were removed, after keeping a copy of it. Delete once every friend has run this version.
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -250,7 +255,7 @@ def _strip_lights(path: Path) -> None:
     stripped = {k: v for k, v in data.items() if k not in ("lighting", "map_colours")}
     rules, dropped = [], 0
     for rule in data.get("rules", []):
-        actions = [a for a in rule.get("actions", []) if a.get("type") not in ("light", "reset_light")]
+        actions = [a for a in rule.get("actions", []) if a.get("type") not in _REMOVED_ACTIONS]
         if len(actions) == len(rule.get("actions", [])):
             rules.append(rule)
         elif actions:
@@ -264,8 +269,94 @@ def _strip_lights(path: Path) -> None:
     backup = path.with_name(f"{path.stem}.backup-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
     backup.write_bytes(path.read_bytes())
     path.write_text(json.dumps(stripped, indent=4), encoding="utf-8")
-    logger.warning(f"Lights are no longer supported: removed them from {path.name}, "
-                   f"with {dropped} rule(s) that only set a light (the old file is {backup.name})")
+    logger.warning(f"Lights and webhooks are no longer supported: removed them from {path.name}, "
+                   f"with {dropped} rule(s) that had nothing else (the old file is {backup.name})")
+
+
+def _merge_duplicate_triggers(path: Path) -> None:
+    """TEMPORARY: fold rules on the same trigger into one, after keeping a copy of rules.json.
+
+    Each trigger may only have one rule now. The first rule in the file is kept, and the others' sounds
+    (as extra clips) are added to it. Delete once every friend has run this version.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return  # no file, or not JSON: RulesConfig.load deals with it
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        return
+    kept_by_key: dict[str, dict] = {}
+    kept_rules: list[dict] = []
+    merged: dict[str, list[str]] = {}
+    for rule in copy.deepcopy(data["rules"]):
+        key = event_key_of(rule.get("monitor")) if isinstance(rule, dict) else None
+        if key is None or key not in kept_by_key:
+            if key is not None:
+                kept_by_key[key] = rule
+            kept_rules.append(rule)  # an invalid rule is kept as is: RulesConfig.load reports it
+            continue
+        kept = kept_by_key[key]
+        _fold_actions_into(kept, rule)
+        kept["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # Files from before this version still name their rules by id
+        merged.setdefault(key, [kept.get("id", "?")]).append(rule.get("id", "?"))
+    if not merged:
+        return
+    # Its own name: _strip_removed_actions runs just before and may have written a backup this same second
+    backup = path.with_name(f"{path.stem}.backup-merge-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+    backup.write_bytes(path.read_bytes())
+    path.write_text(json.dumps({**data, "rules": kept_rules}, indent=4), encoding="utf-8")
+    for key, ids in merged.items():
+        logger.warning(f"Only one rule per trigger now: merged {', '.join(ids[1:])} into {ids[0]} ({key})")
+    logger.warning(f"Merged rules on the same trigger in {path.name} (the old file is {backup.name})")
+
+
+def _fold_actions_into(kept: dict, rule: dict) -> None:
+    """Add the enabled sound clips of `rule` that `kept` doesn't have yet."""
+    for action in rule.get("actions", []):
+        if not action.get("enabled", True):
+            continue
+        mine = _find_action(kept, action.get("type"))
+        if mine is None or not mine.get("enabled", True):
+            # A disabled action wasn't doing anything: the enabled one takes its place (the backup has it)
+            _replace_action(kept, mine, action)
+            continue
+        for clip in action.get("clips", []):
+            if not any(c.get("file") == clip.get("file") for c in mine["clips"]):
+                _add_clip(mine["clips"], clip)
+
+
+def _find_action(rule: dict, action_type: str) -> dict | None:
+    for action in rule.get("actions", []):
+        if action.get("type") == action_type:
+            return action
+    return None
+
+
+def _replace_action(rule: dict, old: dict | None, new: dict) -> None:
+    actions = rule.setdefault("actions", [])
+    if old is None:
+        actions.append(new)
+    else:
+        actions[actions.index(old)] = new
+
+
+def _add_clip(clips: list[dict], clip: dict) -> None:
+    """Add `clip` with an equal share of the odds, scaling the others to still sum to 100.
+
+    The same rounding as addClipVariant in the editor's app.js: largest remainders get the leftover points.
+    """
+    share = 100 // (len(clips) + 1)
+    rest = 100 - share
+    scaled = [c["probability"] * rest / 100 for c in clips]
+    floors = [int(value) for value in scaled]
+    left = rest - sum(floors)
+    by_remainder = sorted(range(len(clips)), key=lambda i: scaled[i] - floors[i], reverse=True)
+    for i in by_remainder[:left]:
+        floors[i] += 1
+    for c, probability in zip(clips, floors):
+        c["probability"] = probability
+    clips.append({**clip, "probability": share})
 
 
 def _enter_app_dir() -> None:
@@ -339,7 +430,8 @@ if __name__ == "__main__":
                         help="show a menu bar / tray icon (default in the packaged app)")
     args = parser.parse_args()
     setup_logging()
-    _strip_lights(RULES_PATH)  # TEMPORARY, see its docstring
+    _strip_removed_actions(RULES_PATH)  # TEMPORARY, see its docstring
+    _merge_duplicate_triggers(RULES_PATH)  # TEMPORARY, see its docstring
     try:
         if args.tray:
             _run_with_tray(args.record, args.debug, args.dump_filter)

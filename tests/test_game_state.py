@@ -1,5 +1,5 @@
 from src.rules import compile_rules
-from src.rules.actions import SoundExecutor, WebhookExecutor
+from src.rules.actions import SoundExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType
 from src.state.events import GAME_ENDED_KEY
@@ -11,12 +11,11 @@ def _state(rules):
     """A GameState for the rules, and a probe on every rule's events."""
     executors = {
         ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus()),
-        ActionType.WEBHOOK: WebhookExecutor(),
     }
     bus = EventBus()
     config = validate_rules(rules)
     state = GameState(compile_rules(config.rules, bus, executors), bus)
-    return state, Probe(bus, [r.id for r in config.rules])
+    return state, Probe(bus, [r.monitor.event_key for r in config.rules])
 
 
 def _map(game_state, clock, matchid="1"):
@@ -32,14 +31,14 @@ def _update(state, game_state, clock, matchid="1", **extra):
 
 
 def test_once_fires_before_the_horn():
-    state, probe = _state([{"id": "o", "monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
     for clock in (-12, -11, -10, -9):
         _update(state, "PRE_GAME", clock)
     assert probe.count == 1
 
 
 def test_once_at_the_horn_fires_on_the_switch_to_in_progress():
-    state, probe = _state([{"id": "o", "monitor": {"type": "once", "time": 0}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "once", "time": 0}, "actions": [sound()]}])
     _update(state, "PRE_GAME", -1)
     _update(state, "GAME_IN_PROGRESS", 0)
     _update(state, "GAME_IN_PROGRESS", 1)
@@ -48,23 +47,23 @@ def test_once_at_the_horn_fires_on_the_switch_to_in_progress():
 
 def test_periodic_with_no_start_fires_before_the_horn_and_a_start_time_still_holds():
     state, probe = _state([
-        {"id": "any", "monitor": {"type": "periodic", "period": 60, "offset": -10}, "actions": [sound()]},
-        {"id": "from0", "monitor": {"type": "periodic", "period": 60, "offset": -10, "min_time": 0}, "actions": [sound()]},
+        {"monitor": {"type": "periodic", "period": 60, "offset": -10}, "actions": [sound()]},
+        {"monitor": {"type": "periodic", "period": 60, "offset": -10, "min_time": 0}, "actions": [sound()]},
     ])
     for clock in (-11, -10, -9):
         _update(state, "PRE_GAME", clock)
-    assert probe.keys == ["any"]
+    assert probe.keys == ["periodic:60:-10:-:-"]
 
 
 def test_clock_before_pre_game_is_ignored():
-    state, probe = _state([{"id": "o", "monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
     for game_state, clock in (("HERO_SELECTION", -25), ("STRATEGY_TIME", -29), ("TEAM_SHOWCASE", -15), ("TEAM_SHOWCASE", -5)):
         _update(state, game_state, clock)
     assert probe.count == 0
 
 
 def test_hero_rules_wait_for_the_horn():
-    state, probe = _state([{"id": "h", "monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [sound()]}])
     hero = {"id": 1, "name": "npc_dota_hero_muerta", "alive": True}
     _update(state, "PRE_GAME", -20, hero=hero)
     _update(state, "PRE_GAME", -19, hero={**hero, "alive": False})
@@ -72,7 +71,7 @@ def test_hero_rules_wait_for_the_horn():
 
 
 def test_a_new_match_in_pre_game_resets_timers():
-    state, probe = _state([{"id": "o", "monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "once", "time": -10}, "actions": [sound()]}])
     _update(state, "PRE_GAME", -11, matchid="1")
     _update(state, "PRE_GAME", -10, matchid="1")
     _update(state, "PRE_GAME", -11, matchid="2")
@@ -140,7 +139,7 @@ def test_monitors_get_the_previous_update_of_the_same_match():
 
 def test_day_starts_at_the_horn():
     # Pre-game reports night; the first in-progress update reports day
-    state, probe = _state([{"id": "d", "monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
+    state, probe = _state([{"monitor": {"type": "map", "event": "DAYTIME_STARTED"}, "actions": [sound()]}])
     state.update({"map": {**_map("PRE_GAME", -1), "daytime": False}})
     state.update({"map": _map("GAME_IN_PROGRESS", 0)})
     assert probe.count == 1

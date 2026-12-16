@@ -2,23 +2,16 @@ import pytest
 from types import SimpleNamespace
 
 from src.rules import compile_rules
-from src.rules.actions import SoundExecutor, WebhookExecutor
+from src.rules.actions import SoundExecutor
 from src.rules.bus import EventBus
 from src.rules.config import ActionType
 from src.rules.monitor_base import StateSnapshot
 from src.state.items import parse_items
-from tests.helpers import Probe, feed, new_match, sound, validate_rules
-
-
-def _webhook(enabled=True):
-    return {"type": "webhook", "endpoints": [{"url": "http://localhost/x"}], "enabled": enabled}
+from tests.helpers import Probe, event_key_of, feed, new_match, sound, validate_rules
 
 
 def _executors():
-    return {
-        ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus()),
-        ActionType.WEBHOOK: WebhookExecutor(),
-    }
+    return {ActionType.PLAY_SOUND: SoundExecutor(sound=None, bus=EventBus())}
 
 
 def _setup(rules):
@@ -27,11 +20,11 @@ def _setup(rules):
     bus = EventBus()
     config = validate_rules(rules)
     compiled = compile_rules(config.rules, bus, executors)
-    return compiled, bus, Probe(bus, [r.id for r in config.rules]), executors
+    return compiled, bus, Probe(bus, [r.monitor.event_key for r in config.rules]), executors
 
 
-def _hero_rule(rule_id, event, actions):
-    return {"id": rule_id, "monitor": {"type": "hero", "event": event}, "actions": actions}
+def _hero_rule(event, actions):
+    return {"monitor": {"type": "hero", "event": event}, "actions": actions}
 
 
 def _hero_snap(alive):
@@ -40,32 +33,25 @@ def _hero_snap(alive):
 
 def test_one_monitor_per_rule_and_actions_on_the_right_executors():
     compiled, _, _, executors = _setup([
-        _hero_rule("killed", "HERO_KILLED", [sound(), _webhook()]),
-        _hero_rule("respawned", "HERO_RESPAWNED", [sound()]),
+        _hero_rule("HERO_KILLED", [sound()]),
+        _hero_rule("HERO_RESPAWNED", [sound()]),
     ])
     assert len(compiled.monitors) == 2
     assert compiled.counts() == {"hero": 2}
-    assert sorted(executors[ActionType.PLAY_SOUND].keys()) == ["killed", "respawned"]
-    assert list(executors[ActionType.WEBHOOK].keys()) == ["killed"]
+    assert sorted(executors[ActionType.PLAY_SOUND].keys()) == ["hero:HERO_KILLED", "hero:HERO_RESPAWNED"]
 
 
 def test_rules_without_enabled_actions_are_skipped():
     compiled, _, _, executors = _setup([
-        _hero_rule("off", "HERO_KILLED", [sound(enabled=False)]),
-        _hero_rule("empty", "HERO_RESPAWNED", []),
+        _hero_rule("HERO_KILLED", [sound(enabled=False)]),
+        _hero_rule("HERO_RESPAWNED", []),
     ])
     assert compiled.monitors == []
     assert list(executors[ActionType.PLAY_SOUND].keys()) == []
 
 
-def test_disabled_actions_are_not_registered():
-    _, _, _, executors = _setup([_hero_rule("mixed", "HERO_KILLED", [sound(enabled=False), _webhook()])])
-    assert list(executors[ActionType.PLAY_SOUND].keys()) == []
-    assert list(executors[ActionType.WEBHOOK].keys()) == ["mixed"]
-
-
 def test_end_to_end_a_rule_fires_once():
-    compiled, bus, probe, _ = _setup([_hero_rule("killed", "HERO_KILLED", [sound()])])
+    compiled, bus, probe, _ = _setup([_hero_rule("HERO_KILLED", [sound()])])
     feed(compiled, _hero_snap(True))   # first look: only records
     feed(compiled, _hero_snap(False))  # dies
     feed(compiled, _hero_snap(True))   # respawns
@@ -73,7 +59,7 @@ def test_end_to_end_a_rule_fires_once():
 
 
 def test_a_new_match_has_no_previous_update():
-    compiled, _, probe, _ = _setup([_hero_rule("killed", "HERO_KILLED", [sound()])])
+    compiled, _, probe, _ = _setup([_hero_rule("HERO_KILLED", [sound()])])
     feed(compiled, _hero_snap(True))
     new_match(compiled)
     feed(compiled, _hero_snap(False))  # nothing to compare with: no fire
@@ -82,19 +68,19 @@ def test_a_new_match_has_no_previous_update():
 
 def test_every_monitor_does_nothing_when_its_snapshot_part_is_missing():
     rules = [
-        {"id": "i", "monitor": {"type": "item", "target": "item_bkb", "event": "COOLDOWN_READY"}, "actions": [sound()]},
-        {"id": "bkb", "monitor": {"type": "item", "target": "item_black_king_bar", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
-        {"id": "ib", "monitor": {"type": "item", "target": "item_blink", "event": "ITEM_LOST"}, "actions": [sound()]},
-        {"id": "w", "monitor": {"type": "item", "target": "item_ward_sentry", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
-        {"id": "m", "monitor": {"type": "midas", "event": "CHARGED"}, "actions": [sound()]},
-        {"id": "mo", "monitor": {"type": "midas", "event": "OVERCHARGED"}, "actions": [sound()]},
-        {"id": "b", "monitor": {"type": "blink", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
-        {"id": "h", "monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [sound()]},
-        {"id": "a", "monitor": {"type": "ability", "target": "x", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
-        {"id": "p", "monitor": {"type": "periodic", "period": 30}, "actions": [sound()]},
-        {"id": "hi", "monitor": {"type": "hero_int", "field": "buyback_cooldown"}, "actions": [sound()]},
-        {"id": "hb", "monitor": {"type": "hero_buff", "buff": "modifier_x", "event": "STACK_LOST"}, "actions": [sound()]},
-        {"id": "mp", "monitor": {"type": "map", "event": "PAUSED"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": "item_bkb", "event": "COOLDOWN_READY"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": "item_black_king_bar", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": "item_blink", "event": "ITEM_LOST"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": "item_ward_sentry", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "midas", "event": "CHARGED"}, "actions": [sound()]},
+        {"monitor": {"type": "midas", "event": "OVERCHARGED"}, "actions": [sound()]},
+        {"monitor": {"type": "blink", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "hero", "event": "HERO_KILLED"}, "actions": [sound()]},
+        {"monitor": {"type": "ability", "target": "x", "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "periodic", "period": 30}, "actions": [sound()]},
+        {"monitor": {"type": "hero_int", "field": "buyback_cooldown"}, "actions": [sound()]},
+        {"monitor": {"type": "hero_buff", "buff": "modifier_x", "event": "STACK_LOST"}, "actions": [sound()]},
+        {"monitor": {"type": "map", "event": "PAUSED"}, "actions": [sound()]},
     ]
     compiled, bus, probe, _ = _setup(rules)
     assert len(compiled.monitors) == len(rules)
@@ -102,30 +88,21 @@ def test_every_monitor_does_nothing_when_its_snapshot_part_is_missing():
     assert probe.count == 0
 
 
-def test_two_rules_on_the_same_trigger_each_fire_their_own_actions_once():
-    compiled, _, probe, _ = _setup([
-        _hero_rule("first", "HERO_KILLED", [sound()]),
-        _hero_rule("second", "HERO_KILLED", [sound()]),
-    ])
-    assert len(compiled.monitors) == 2
+def test_compile_skips_a_repeated_trigger_and_keeps_the_first(caplog):
+    # Rules built in code skip RulesConfig's one-rule-per-trigger check
+    first = validate_rules([_hero_rule("HERO_KILLED", [sound()])]).rules
+    second = validate_rules([_hero_rule("HERO_KILLED", [sound()])]).rules
+    bus = EventBus()
+    executors = _executors()
+    with caplog.at_level("WARNING"):
+        compiled = compile_rules(first + second, bus, executors)
+    probe = Probe(bus, ["hero:HERO_KILLED"])
+    assert len(compiled.monitors) == 1
+    assert "Skipping a second rule on hero:HERO_KILLED" in caplog.text
+    assert len(executors[ActionType.PLAY_SOUND]._bindings["hero:HERO_KILLED"]) == 1  # the second rule's sound isn't registered
     feed(compiled, _hero_snap(True))
     feed(compiled, _hero_snap(False))
-    assert sorted(probe.keys) == ["first", "second"]
-
-
-def test_compile_skips_a_repeated_rule_id_and_keeps_the_first(caplog):
-    # Rules built in code skip RulesConfig's duplicate-id check
-    first = validate_rules([_hero_rule("same", "HERO_KILLED", [sound()])]).rules
-    second = validate_rules([_hero_rule("same", "HERO_RESPAWNED", [sound()])]).rules
-    bus = EventBus()
-    with caplog.at_level("WARNING"):
-        compiled = compile_rules(first + second, bus, _executors())
-    probe = Probe(bus, ["same"])
-    assert len(compiled.monitors) == 1
-    assert "Skipping rule 'same'" in caplog.text
-    feed(compiled, _hero_snap(True))
-    feed(compiled, _hero_snap(False))  # the first rule (HERO_KILLED) is the one that was kept
-    assert probe.count == 1
+    assert probe.keys == ["hero:HERO_KILLED"]
 
 
 def _clock_snap(clock):
@@ -133,7 +110,7 @@ def _clock_snap(clock):
 
 
 def _once_rule(time):
-    return {"id": "once", "monitor": {"type": "once", "time": time}, "actions": [sound()]}
+    return {"monitor": {"type": "once", "time": time}, "actions": [sound()]}
 
 
 def test_once_fires_a_single_time_when_the_clock_reaches_it():
@@ -186,11 +163,11 @@ def _ability_snap(cooldown):
 def test_ability_recast_fires_without_a_zero_cooldown_frame():
     # Frames ~1 s apart and a 3 s cooldown: recasting at once reads 1 -> 3, never 0.
     compiled, bus, _, _ = _setup([
-        {"id": "q", "monitor": {"type": "ability", "target": "bristleback_quill_spray",
+        {"monitor": {"type": "ability", "target": "bristleback_quill_spray",
                                 "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
     ])
     published = []
-    bus.subscribe("q", lambda event: published.append(event))
+    bus.subscribe("ability:bristleback_quill_spray:COOLDOWN_STARTED", lambda event: published.append(event))
     for cooldown in (0, 3, 2, 1, 3, 2, 1, 3):
         feed(compiled, _ability_snap(cooldown))
     assert len(published) == 3
@@ -261,13 +238,13 @@ def test_an_ability_learned_without_a_cast_does_not_fire():
 def _ability_starts(targets, frames):
     """Run ability monitors for each target over the frames; return how often each fired."""
     compiled, bus, _, _ = _setup([
-        {"id": t, "monitor": {"type": "ability", "target": t, "event": "COOLDOWN_STARTED"},
+        {"monitor": {"type": "ability", "target": t, "event": "COOLDOWN_STARTED"},
          "actions": [sound()]}
         for i, t in enumerate(targets)
     ])
     counts = dict.fromkeys(targets, 0)
     for t in targets:
-        bus.subscribe(t, lambda e, t=t: counts.__setitem__(t, counts[t] + 1))
+        bus.subscribe(f"ability:{t}:COOLDOWN_STARTED", lambda e, t=t: counts.__setitem__(t, counts[t] + 1))
     for frame in frames:
         feed(compiled, frame)
     return counts
@@ -422,7 +399,7 @@ def test_largo_rhapsody_fires_when_it_reverts_onto_cooldown():
     frames = [_slots_snap(*LARGO_NORMAL), _slots_snap(*LARGO_SONGS), _slots_snap(*reverted)]
     assert _ability_starts(["largo_amphibian_rhapsody"], frames) == {"largo_amphibian_rhapsody": 1}
 def _stun_rule(value=True):
-    return {"id": "s", "monitor": {"type": "hero_bool", "field": "stunned", "value": value}, "actions": [sound()]}
+    return {"monitor": {"type": "hero_bool", "field": "stunned", "value": value}, "actions": [sound()]}
 
 
 def _flag_snap(stunned):
@@ -438,7 +415,7 @@ def test_hero_bool_is_active_from_the_change_until_it_changes_back():
     assert probe.count == 1
 def test_hero_bool_rejects_unknown_and_alive_fields():
     for bad in ("alive", "health", "nope"):
-        rule = {"id": "s", "monitor": {"type": "hero_bool", "field": bad}, "actions": [sound()]}
+        rule = {"monitor": {"type": "hero_bool", "field": bad}, "actions": [sound()]}
         try:
             validate_rules([rule])
         except ValueError:
@@ -447,7 +424,7 @@ def test_hero_bool_rejects_unknown_and_alive_fields():
 
 
 def test_hero_bool_event_is_serialized_for_the_editor():
-    rule = {"id": "s", "monitor": {"type": "hero_bool", "field": "aghanims_shard", "value": True}, "actions": [sound()]}
+    rule = {"monitor": {"type": "hero_bool", "field": "aghanims_shard", "value": True}, "actions": [sound()]}
     dumped = validate_rules([rule]).model_dump(mode="json")["rules"][0]["monitor"]
     assert dumped["event"] == "AGHANIMS_SHARD_TRUE"
     # the editor sends `event` back along with field/value; it is accepted and recomputed
@@ -455,7 +432,7 @@ def test_hero_bool_event_is_serialized_for_the_editor():
 
 
 def _buyback_rule():
-    return {"id": "bb", "monitor": {"type": "hero_int", "field": "buyback_cooldown"}, "actions": [sound()]}
+    return {"monitor": {"type": "hero_int", "field": "buyback_cooldown"}, "actions": [sound()]}
 
 
 def _bb_snap(cooldown):
@@ -496,7 +473,7 @@ def test_hero_int_does_not_compare_across_matches():
 
 def test_hero_int_rejects_non_number_fields_and_serializes_its_event():
     for bad in ("stunned", "name", "nope"):
-        rule = {"id": "s", "monitor": {"type": "hero_int", "field": bad}, "actions": [sound()]}
+        rule = {"monitor": {"type": "hero_int", "field": bad}, "actions": [sound()]}
         try:
             validate_rules([rule])
         except ValueError:
@@ -508,7 +485,7 @@ def test_hero_int_rejects_non_number_fields_and_serializes_its_event():
 
 
 def _buff_rule(buff, event="STACK_GAINED"):
-    return {"id": "hb", "monitor": {"type": "hero_buff", "buff": buff, "event": event}, "actions": [sound()]}
+    return {"monitor": {"type": "hero_buff", "buff": buff, "event": event}, "actions": [sound()]}
 
 
 def _buff_snap(buffs):
@@ -590,7 +567,7 @@ def _ward_snap(name, cooldown, max_cooldown, charges=1, present=True):
 
 def _ward_starts(name, frames):
     compiled, _, probe, _ = _setup([
-        {"id": "w", "monitor": {"type": "item", "target": name, "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": name, "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
     ])
     for frame in frames:
         feed(compiled, frame)
@@ -645,7 +622,7 @@ def _item_frame(name, cooldown, max_cooldown):
 
 def _item_uses(target, frames):
     compiled, _, probe, _ = _setup([
-        {"id": "use", "monitor": {"type": "item", "target": target, "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
+        {"monitor": {"type": "item", "target": target, "event": "COOLDOWN_STARTED"}, "actions": [sound()]},
     ])
     for frame in frames:
         feed(compiled, frame)
@@ -728,7 +705,7 @@ def test_midas_fires_once_on_reaching_each_charge_count():
     # Bought (shows up with 1), charges to 2, spends one, spends the last, charges again
     frames = [None, 1, 1, 2, 2, 1, 1, 0, 1]
     for event, fired in (("CHARGED", 3), ("OVERCHARGED", 1)):
-        compiled, _, probe, _ = _setup([{"id": "m", "monitor": {"type": "midas", "event": event}, "actions": [sound()]}])
+        compiled, _, probe, _ = _setup([{"monitor": {"type": "midas", "event": event}, "actions": [sound()]}])
         for charges in frames:
             feed(compiled, _midas_frame(charges))
         assert probe.count == fired, event
@@ -766,18 +743,19 @@ _SIGNAL_PAIRS = {
 @pytest.mark.parametrize("signal", list(_SIGNAL_PAIRS))
 def test_each_event_of_a_pair_fires_only_on_its_own_edge(signal):
     rising, falling, on, off = _SIGNAL_PAIRS[signal]
-    rules = [{"id": "fall", "monitor": falling, "actions": [sound()]}]
+    rules = [{"monitor": falling, "actions": [sound()]}]
     if rising is not None:
-        rules.append({"id": "rise", "monitor": rising, "actions": [sound()]})
+        rules.append({"monitor": rising, "actions": [sound()]})
+    fall = event_key_of(falling)
     compiled, _, probe, _ = _setup(rules)
     fired_per_update = []
     for snap in (off, on, on, off, off, on):
         before = len(probe.keys)
         feed(compiled, snap)
         fired_per_update.append(sorted(probe.keys[before:]))
-    expected_rise = ["rise"] if rising is not None else []
+    expected_rise = [event_key_of(rising)] if rising is not None else []
     # first look, rises, stays, falls, stays, rises
-    assert fired_per_update == [[], expected_rise, [], ["fall"], [], expected_rise]
+    assert fired_per_update == [[], expected_rise, [], [fall], [], expected_rise]
 
 
 def test_an_edge_monitor_fires_only_with_a_previous_update():
@@ -790,9 +768,9 @@ def test_an_edge_monitor_fires_only_with_a_previous_update():
             return curr.map.clock_time > prev.map.clock_time
 
     bus = EventBus()
-    rule = Rule.model_validate({"id": "r", "monitor": {"type": "once", "time": 0}, "actions": [sound()]},
+    rule = Rule.model_validate({"monitor": {"type": "once", "time": 0}, "actions": [sound()]},
                                context={"allow_missing_sounds": True})
-    probe = Probe(bus, ["r"])
+    probe = Probe(bus, ["once:0"])
     monitor = Rises(rule, bus)
     monitor.run(None, _clock_snap(5))           # no previous update: nothing fires
     monitor.run(_clock_snap(5), _clock_snap(6))
@@ -812,9 +790,9 @@ def test_a_level_monitor_fires_when_its_condition_becomes_true():
             return None if snap.map is None else snap.map.clock_time >= 10
 
     bus = EventBus()
-    rule = Rule.model_validate({"id": "r", "monitor": {"type": "once", "time": 0}, "actions": [sound()]},
+    rule = Rule.model_validate({"monitor": {"type": "once", "time": 0}, "actions": [sound()]},
                                context={"allow_missing_sounds": True})
-    probe = Probe(bus, ["r"])
+    probe = Probe(bus, ["once:0"])
     monitor = Late(rule, bus)
     gap = StateSnapshot(None, None, None, None)
     for prev, curr in [(None, _clock_snap(12)),          # true from the start: no change seen
@@ -839,9 +817,9 @@ def test_a_falling_edge_level_monitor_fires_when_its_signal_becomes_false():
             return None if snap.map is None else snap.map.clock_time < 10
 
     bus = EventBus()
-    rule = Rule.model_validate({"id": "r", "monitor": {"type": "once", "time": 0}, "actions": [sound()]},
+    rule = Rule.model_validate({"monitor": {"type": "once", "time": 0}, "actions": [sound()]},
                                context={"allow_missing_sounds": True})
-    probe = Probe(bus, ["r"])
+    probe = Probe(bus, ["once:0"])
     monitor = Early(rule, bus)
     gap = StateSnapshot(None, None, None, None)
     for prev, curr in [(None, _clock_snap(12)),           # no previous update: nothing

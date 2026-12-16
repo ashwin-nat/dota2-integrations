@@ -497,7 +497,6 @@ select:focus, input:focus-visible { border-color: var(--gold); box-shadow: 0 0 0
   border-left: 3px solid var(--gold-lo);
 }
 .action.sound { border-left-color: var(--gold); }
-.action.webhook { border-left-color: #8a6ad1; }
 .action.disabled { opacity: .55; }
 .action.drop-over { border-color: var(--gold-hi); background: rgba(201,166,90,.08); }
 .action-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }

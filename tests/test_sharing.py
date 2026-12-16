@@ -12,11 +12,10 @@ from src.config_ui.soundboard import setup_soundboard
 from src.rules.config import RulesConfig
 
 
-def _rules(*files):
+def _rules(file):
     return {"rules": [
-        {"id": f"r{i}", "monitor": {"type": "hero", "event": "HERO_KILLED"},
-         "actions": [{"type": "play_sound", "clips": [{"file": f, "probability": 100}]}]}
-        for i, f in enumerate(files)
+        {"monitor": {"type": "hero", "event": "HERO_KILLED"},
+         "actions": [{"type": "play_sound", "clips": [{"file": file, "probability": 100}]}]},
     ]}
 
 
@@ -42,7 +41,7 @@ def test_missing_sound_fails_validation_but_loads_for_the_running_app(home):
     with pytest.raises(ValidationError):
         RulesConfig.load(Path("rules.json"))
     config = RulesConfig.load(Path("rules.json"), allow_missing_sounds=True)
-    assert config.missing_sounds() == [("r0", "media/gone.mp3")]
+    assert config.missing_sounds() == [("hero:HERO_KILLED", "media/gone.mp3")]
 
 
 def test_starts_when_drive_is_not_mounted_and_switches_when_it_is(home):
@@ -55,7 +54,7 @@ def test_starts_when_drive_is_not_mounted_and_switches_when_it_is(home):
 
     sharing.load()
     config = RulesConfig.load(Path("rules.json"), allow_missing_sounds=True)
-    assert config.missing_sounds() == [("r0", "media/horn.mp3")]
+    assert config.missing_sounds() == [("hero:HERO_KILLED", "media/horn.mp3")]
     assert sharing.reconnect() is False
 
     offline.rename(home / "Drive")
@@ -76,6 +75,35 @@ def test_changing_shared_folder_brings_the_sounds_along(home):
     assert (new / "media" / "horn.mp3").read_bytes() == b"x"
     assert RulesConfig.load(Path("rules.json")).missing_sounds() == []
     assert (new / "people" / "Me.json").exists()
+
+
+def test_published_rules_carry_their_trigger_as_an_id_for_older_versions(home):
+    folder = _shared(home)
+    (folder / "media" / "horn.mp3").write_bytes(b"x")
+    Path("rules.json").write_text(json.dumps(_rules("media/horn.mp3")))
+    sharing.load()
+
+    sharing.configure(str(folder), "Me")
+
+    published = json.loads((folder / "people" / "Me.json").read_text(encoding="utf-8"))
+    assert [r["id"] for r in published["rules"]] == ["hero:HERO_KILLED"]
+    assert "id" not in json.loads(Path("rules.json").read_text())["rules"][0]
+
+
+def test_the_library_names_each_rule_by_its_trigger(home):
+    from src import packs
+
+    folder = _shared(home)
+    death = {"type": "hero", "event": "HERO_KILLED"}
+    for name, file in [("A", "media/a.mp3"), ("B", "media/b.mp3")]:
+        rule = {"id": "hero_killed", "monitor": death,
+                "actions": [{"type": "play_sound", "clips": [{"file": file, "probability": 100}]}]}
+        (folder / "people" / f"{name}.json").write_text(json.dumps({"name": name, "rules": [rule]}))
+
+    meta, _ = packs._library_contents(folder)
+
+    # Both are kept (friends pick in the editor); an older version tells them apart itself
+    assert [r["id"] for r in meta["rules"]] == ["hero:HERO_KILLED", "hero:HERO_KILLED"]
 
 
 def test_a_rule_with_a_missing_sound_does_not_stop_sharing_from_turning_on(home):

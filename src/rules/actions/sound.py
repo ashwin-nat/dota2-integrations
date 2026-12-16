@@ -22,13 +22,11 @@ CLIP_PLAYED_KEY = "stats:clip_played"  # the bus key every played clip is publis
 @dataclass(frozen=True)
 class ClipPlayed(EventPayload):
     file: str  # as in the rule, "media/<name>"
-    rule_id: str
+    event_key: str  # the trigger the action fired on (its rule's monitor.event_key)
 
 
 class SoundExecutor(ActionExecutor[PlaySoundAction]):
     action_type = ActionType.PLAY_SOUND
-
-    BURST_LIMIT = 3  # this many sounds from one game update are treated as a burst and dropped
 
     def __init__(self, sound: SoundManager, bus: EventBus, dump_filter: bool = False) -> None:
         super().__init__()
@@ -61,39 +59,28 @@ class SoundExecutor(ActionExecutor[PlaySoundAction]):
                 logger.info(f"Drop filter: {self._filter.dump()}")
 
     async def _drain(self) -> None:
-        """Sounds queued together, BURST_LIMIT or more, are dropped.
-
-        A backstop against noise: monitors no longer announce a state already true on their first
-        look (start, a new match, a rules reload), which was the burst it was made for. Updates are
-        processed synchronously, so one update's sounds are all in the queue together.
-        """
+        """Play each queued sound, unless the chattiness filter drops it: the only place that decides to."""
         while True:
-            batch = [await self._queue.get()]
-            while not self._queue.empty():
-                batch.append(self._queue.get_nowait())
-            if len(batch) >= self.BURST_LIMIT:
-                logger.warning(
-                    f"Dropped {len(batch)} sounds fired at once: " + ", ".join(b.rule_id for b, _ in batch)
-                )
+            binding, event = await self._queue.get()
+            if not self._filter.should_allow(binding.event_key):
+                logger.info(f"{describe(binding, event)} -> {binding.action.type} dropped (chattiness)")
                 continue
-            for binding, event in batch:
-                if not self._filter.should_allow(binding.rule_id):
-                    logger.info(f"{describe(binding, event)} -> {binding.action.type} dropped (chattiness)")
-                    continue
-                logger.info(f"{describe(binding, event)} -> {binding.action.type}")
-                try:
-                    if file := await self._play(binding.action):
-                        self._bus.emit(CLIP_PLAYED_KEY, ClipPlayed(file, binding.rule_id))
-                except Exception:
-                    # A bad file or audio device error must not kill the worker for the rest of the session
-                    logger.exception(f"Sound failed for rule {binding.rule_id!r}")
+            logger.info(f"{describe(binding, event)} -> {binding.action.type}")
+            try:
+                if file := await self._play(binding.action):
+                    self._bus.emit(CLIP_PLAYED_KEY, ClipPlayed(file, binding.event_key))
+            except Exception:
+                # A bad file or audio device error must not kill the worker for the rest of the session
+                logger.exception(f"Sound failed for trigger {binding.event_key}")
 
     async def _play(self, action: PlaySoundAction) -> str | None:
-        """Play one of the action's clips, picked by weight. Returns its file, or None if it was skipped."""
+        """Play one of the action's clips, picked by weight. Returns its file, or None if it was skipped
+        (missing file, or every mixer channel busy)."""
         clip = random.choices(action.clips, weights=[c.probability for c in action.clips])[0]
         path = resolve(clip.file)
         if not path.is_file():
             logger.warning(f"Sound file not found, skipping: {path}")
             return None
-        await self._sound.play(str(path), volume=clip.volume / 100)
+        if not await self._sound.play(str(path), volume=clip.volume / 100):
+            return None
         return clip.file

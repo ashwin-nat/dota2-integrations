@@ -20,6 +20,10 @@ class HeroBuffMonitorConfig(MonitorConfig):
     buff: str  # modifier name from hero.permanent_buffs, e.g. "modifier_muerta_supernatural"
     event: Literal["STACK_GAINED", "STACK_LOST"] = "STACK_GAINED"
 
+    @property
+    def event_key(self) -> str:
+        return f"{self.type}:{self.buff}:{self.event}"
+
     def _create(self, bus: EventBus, rule: Rule) -> HeroBuffMonitor:
         return HeroBuffMonitor(rule, bus)
 

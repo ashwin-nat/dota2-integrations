@@ -41,9 +41,9 @@ def test_executor_only_reacts_to_its_own_keys():
     assert list(ex.keys()) == ["k"]
 
 
-def _sound(rule_id, file="x.mp3"):
+def _sound(event_key, file="x.mp3"):
     action = PlaySoundAction(type="play_sound", clips=[{"file": file, "probability": 100}])
-    return ActionBinding(rule_id, MonitorType.HERO, "HERO_KILLED", action)
+    return ActionBinding(event_key, MonitorType.HERO, "HERO_KILLED", action)
 
 
 class FakeSound:
@@ -52,6 +52,7 @@ class FakeSound:
 
     async def play(self, file, volume=1.0):
         self.played.append(file)
+        return True
 
 
 async def _run_drain(ex, events, settle=0.05):
@@ -62,14 +63,16 @@ async def _run_drain(ex, events, settle=0.05):
     task.cancel()
 
 
-def test_sound_executor_plays_below_burst_limit(tmp_path):
-    clip = tmp_path / "x.mp3"
-    clip.touch()
+def test_sound_executor_plays_every_sound_of_one_update(tmp_path):
+    # A buyback, respawn and TP in one second (ad_snap_buyback.jsonl frame 5311): all three play
+    clips = [tmp_path / f"{name}.mp3" for name in ("buyback", "respawn", "tp")]
     sound = FakeSound()
     ex = SoundExecutor(sound, EventBus())
-    ex.register("k", _sound("r1", str(clip)))
-    asyncio.run(_run_drain(ex, [Event("k", 1, 1)]))
-    assert sound.played == [str(clip)]
+    for clip in clips:
+        clip.touch()
+        ex.register(clip.stem, _sound(clip.stem, str(clip)))
+    asyncio.run(_run_drain(ex, [Event(clip.stem, 1, 1) for clip in clips]))
+    assert sound.played == [str(clip) for clip in clips]
 
 
 def test_sound_executor_publishes_each_clip_it_plays(tmp_path):
@@ -94,13 +97,21 @@ def test_sound_executor_skips_a_missing_file(tmp_path):
     assert sound.played == []
 
 
-def test_sound_executor_drops_burst():
-    sound = FakeSound()
-    ex = SoundExecutor(sound, EventBus())
-    for i in range(3):
-        ex.register("k", _sound(f"r{i}"))
+def test_a_clip_the_mixer_had_no_channel_for_is_not_counted_as_played(tmp_path):
+    clip = tmp_path / "x.mp3"
+    clip.touch()
+
+    class Full(FakeSound):
+        async def play(self, file, volume=1.0):
+            return False
+
+    played = []
+    bus = EventBus()
+    bus.subscribe(CLIP_PLAYED_KEY, played.append)
+    ex = SoundExecutor(Full(), bus)
+    ex.register("k", _sound("k", str(clip)))
     asyncio.run(_run_drain(ex, [Event("k", 1, 1)]))
-    assert sound.played == []
+    assert played == []
 
 
 def test_sound_worker_survives_a_failing_play(tmp_path):
@@ -112,6 +123,7 @@ def test_sound_worker_survives_a_failing_play(tmp_path):
                 self.failed = True
                 raise RuntimeError("audio device error")
             self.played.append(file)
+            return True
 
     sound = Flaky()
     ex = SoundExecutor(sound, EventBus())
