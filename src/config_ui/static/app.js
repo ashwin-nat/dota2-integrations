@@ -81,7 +81,7 @@ const S = {
   clipQuery: "",
   ruleQuery: "",
   ruleKind: "",       // All rules filters: "" | item | ability | game | reminder
-  ruleAction: "",     // "" | play_sound | webhook | missing
+  onlyMissing: false, // All rules: only rules whose sound file is missing
   listPrefs: {},      // group and sort choices of the rule lists (see loadListPrefs)
   onlyDiff: true,     // Friends tab: hide rules identical to yours
   sharing: null,      // /api/sharing: folder, name, friends' rules and clips
@@ -101,7 +101,6 @@ const ICONS = {
   trash: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 5v6m4-6v6",
   save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
   sound: "M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
-  webhook: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   shuffle: "M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5",
   plus: "M12 5v14M5 12h14",
   copy: "M9 9h13v13H9zM5 15H2V2h13v3",
@@ -696,7 +695,6 @@ function slot({ img, label, cost, cls = "", count = 0, selected, onclick, title,
 }
 
 const RULE_KINDS = [["", "All triggers"], ["item", "Items"], ["ability", "Abilities"], ["game", "Game events"], ["buff", "Permanent buffs"], ["reminder", "Reminders"]];
-const RULE_ACTIONS = [["", "Any action"], ["play_sound", "Plays a sound"], ["webhook", "Calls a webhook"], ["missing", "Missing sound file"]];
 const RULE_SORTS = [["default", "File order"], ["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"], ["name-desc", "Name Z–A"], ["actions", "Most actions"]];
 const FRIEND_SORTS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["new", "New to you first"], ["name", "Name A–Z"]];
 const RULE_GROUPS = [["hero", "By hero & type"], ["type", "By type"], ["none", "No groups"]];
@@ -707,8 +705,7 @@ function visibleRules() {
   const q = S.ruleQuery.trim().toLowerCase();
   const rules = S.config.rules.filter((r) => {
     if (S.ruleKind && ruleKind(r.monitor) !== S.ruleKind) return false;
-    if (S.ruleAction === "missing" && !brokenRule(r)) return false;
-    if (S.ruleAction && S.ruleAction !== "missing" && !r.actions.some((a) => a.type === S.ruleAction)) return false;
+    if (S.onlyMissing && !brokenRule(r)) return false;
     if (!q) return true;
     const d = describeTrigger(r.monitor);
     const text = [r.id, d.title, d.sub, ...r.actions.flatMap((a) => (a.type === "play_sound" ? a.clips.map((c) => fileName(c.file)) : a.type === "webhook" ? a.endpoints.map((e) => e.url) : []))];
@@ -799,11 +796,14 @@ function ruleToolbar() {
       options.map(([v, text]) => h("option", { value: v, selected: S[key] === v }, text)));
     return sel;
   };
-  const filtered = S.ruleQuery || S.ruleKind || S.ruleAction;
+  const missing = h("label", { class: "toggle", title: "Only rules whose sound file is missing" },
+    h("input", { type: "checkbox", checked: S.onlyMissing, onchange: (e) => { S.onlyMissing = e.target.checked; render(); } }),
+    h("span", { class: "toggle-track" }), h("span", {}, "Missing sound"));
+  const filtered = S.ruleQuery || S.ruleKind || S.onlyMissing;
   return h("div", { class: "rule-toolbar" }, search,
     pick("ruleKind", RULE_KINDS, "Filter by trigger"),
-    pick("ruleAction", RULE_ACTIONS, "Filter by action"),
-    filtered ? h("button", { class: "btn btn-sm", onclick: () => { S.ruleQuery = S.ruleKind = S.ruleAction = ""; render(); } }, "Clear") : null,
+    missing,
+    filtered ? h("button", { class: "btn btn-sm", onclick: () => { S.ruleQuery = S.ruleKind = ""; S.onlyMissing = false; render(); } }, "Clear") : null,
     h("div", { class: "list-picks" }, listPick("ruleGroup", RULE_GROUPS, "Group"), listPick("ruleSort", RULE_SORTS, "Sort")));
 }
 
@@ -2024,7 +2024,7 @@ function renderShareSetup() {
         h("button", { class: "btn", onclick: () => choose(`${b.path.replace(/[\\/]+$/, "")}${b.path.includes("\\") ? "\\" : "/"}${(st.newFolder ?? "Dota Sounds").trim()}`, true) }, "Create & use")));
 
   return h("div", { class: "share-setup" },
-    h("p", {}, "Share sounds, soundboard clips and rules with friends through a folder you all sync, like Google Drive. Everyone keeps their own rules; you can copy theirs. Webhooks stay private."),
+    h("p", {}, "Share sounds, soundboard clips and rules with friends through a folder you all sync, like Google Drive. Everyone keeps their own rules; you can copy theirs."),
     h("ol", { class: "share-steps" },
       h("li", {}, "Everyone installs ", h("strong", {}, "Google Drive for desktop"), "."),
       h("li", {}, "One person makes a folder (e.g. ", h("em", {}, "Dota Sounds"), ") and shares it with the others as ", h("strong", {}, "Editor"), "."),
@@ -2338,7 +2338,6 @@ function addClipVariant(clips) {
   clips.push({ file: pick.file, probability: share, volume: clips[clips.length - 1].volume });
 }
 
-const newEndpoint = () => ({ url: "https://", api_key: null, auth_type: null, timeout: 2, cooldown: 0 });
 
 // If the trigger already plays a sound, "Sound" adds a variant to that action instead of a second one
 const addSoundButton = (add, existing) => h("button", { class: "btn btn-sm", disabled: !S.media[0],
@@ -2425,10 +2424,7 @@ function renderEventBody(ev) {
     h("p", { class: "event-desc" }, ev.desc),
     actions.length ? actions.map(({ rule, action }) => renderAction(rule, action, monitor, changed)) : h("p", { class: "hint" }, "Nothing happens yet. Add a sound:"),
     h("div", { class: "add-row" },
-      addSoundButton(add, existing("play_sound")),
-      h("button", { class: "btn btn-sm btn-ghost", title: existing("webhook") ? "Add another endpoint to this webhook" : "Call a URL",
-        onclick: () => existing("webhook") ? add(null, () => existing("webhook").endpoints.push(newEndpoint())) : add({ type: "webhook", enabled: true, endpoints: [newEndpoint()] }) },
-      icon("webhook"), existing("webhook") ? "Webhook (endpoint)" : "Webhook")),
+      addSoundButton(add, existing("play_sound"))),
     rules.length ? h("button", { class: "btn btn-sm btn-delete", onclick: removeRules }, icon("trash"), `Delete ${what}`) : null,
   );
 }
@@ -2593,21 +2589,11 @@ function renderAction(rule, a, monitor, changed) {
     return card;
   }
 
-  // webhook: one card, one block per endpoint
-  const endpoints = a.endpoints;
-  const field = (e, label, key, type = "text", parse = (v) => v || null) => h("div", { class: "field" }, h("span", { class: "lbl" }, label),
-    h("input", { type, value: e[key] ?? "", "aria-label": label, onchange: (ev) => { e[key] = parse(ev.target.value); changed(); } }));
-  return h("div", { class: cls },
-    h("div", { class: "action-head" }, h("span", { class: "kind" }, endpoints.length > 1 ? `⇢ Webhook (${endpoints.length} endpoints)` : "⇢ Webhook"), enabled, del),
-    endpoints.map((e, i) => h("div", { class: "clip-row" },
-      field(e, "URL", "url", "url", (v) => v),
-      field(e, "API key", "api_key", "password"),
-      h("div", { class: "field" }, h("span", { class: "lbl" }, "Auth"),
-        h("select", { "aria-label": "Auth type", onchange: (ev) => { e.auth_type = ev.target.value || null; changed(); } },
-          ["", "bearer", "header", "query"].map((v) => h("option", { value: v, selected: (e.auth_type || "") === v }, v || "none")))),
-      field(e, "Cooldown", "cooldown", "number", (v) => +v || 0),
-      endpoints.length > 1 ? h("button", { class: "btn btn-sm btn-ghost btn-danger", title: "Remove this endpoint", "aria-label": "Remove endpoint",
-        onclick: () => { endpoints.splice(i, 1); changed(); } }, "✕") : null)));
+  // webhook: set in rules.json only; shown read-only and saved back unchanged
+  const urls = a.endpoints.map((e) => e.url);
+  return h("div", { class: cls, title: urls.join("\n") },
+    h("div", { class: "action-head" }, h("span", { class: "kind" },
+      `⇢ ${a.endpoints.length > 1 ? `Calls ${a.endpoints.length} webhooks` : "Calls a webhook"}${a.enabled === false ? " (off)" : ""}, set in rules.json`)));
 }
 
 loadAll().catch((e) => toast(`Couldn't load config: ${e.message}`, "err", 10000));

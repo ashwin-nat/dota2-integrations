@@ -40,7 +40,7 @@ uv run python -m src.main
 
 Listens on `http://127.0.0.1:6969`. Configure Dota 2 to POST to this address (see below).
 
-Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload) or webhooks, and save. Changes apply immediately without a restart.
+Open `http://127.0.0.1:6969/ui` to edit rules in the browser: pick items from a shop-style grid or abilities from a hero's page, attach sounds (with preview and drag-and-drop upload), and save. Webhooks can be set in `rules.json`; the editor shows them but doesn't edit them. Changes apply immediately without a restart.
 
 The ⏻ button at the top right turns the app off: it stops the server and frees the port, which is handy for the macOS app because it has no window to quit from.
 

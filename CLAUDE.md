@@ -160,7 +160,7 @@ In the editor, periodic and once rules are "Reminders" under Game events; a "Rep
 | `type`         | Fields                  | Notes                                      |
 |----------------|-------------------------|--------------------------------------------|
 | `play_sound`   | `clips: [{file, probability, volume}]` | Integer probabilities must sum to 100; one clip is picked by weight (a plain sound is one clip at 100) |
-| `webhook`      | `endpoints: [{url, api_key, auth_type, timeout, cooldown}]` | Every endpoint is called when the rule fires; cooldown is per endpoint. |
+| `webhook`      | `endpoints: [{url, api_key, auth_type, timeout, cooldown}]` | Every endpoint is called when the rule fires; cooldown is per endpoint. Set in `rules.json` only: the editor shows them read-only (a line in the inspector, a chip in rule lists) and saves them back unchanged |
 
 A rule holds at most one action of each type (`Rule.one_action_per_type`): several sounds are `clips` (variants) of one `play_sound`, several webhooks are `endpoints` of one `webhook`. Separate rules on the same trigger are still allowed.
 
