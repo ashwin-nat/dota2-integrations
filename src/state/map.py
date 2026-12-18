@@ -17,7 +17,8 @@ class MapState:
     paused: bool
     win_team: str
     customgamename: str
-    ward_purchase_cooldown: int
+    # Absent in some feeds (spectator/replay have per-team keys instead); nothing reads it yet
+    ward_purchase_cooldown: int | None
 
 
 def parse_map(data: dict) -> MapState:
@@ -34,5 +35,5 @@ def parse_map(data: dict) -> MapState:
         paused=data["paused"],
         win_team=data["win_team"],
         customgamename=data["customgamename"],
-        ward_purchase_cooldown=data["ward_purchase_cooldown"],
+        ward_purchase_cooldown=data.get("ward_purchase_cooldown"),
     )

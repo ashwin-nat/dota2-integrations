@@ -12,8 +12,13 @@ from .map import MapState, parse_map
 logger = logging.getLogger(__name__)
 
 
+def _is_spectator_feed(hero: dict | None) -> bool:
+    return bool(hero) and ("team2" in hero or "team3" in hero)
+
+
 class GameState:
     def __init__(self, compiled_rules: CompiledRules, bus: EventBus):
+        self._warned_spectator = False
         self._last_ignored_state: str | None = None  # log a skipped game state once, not per frame
         self._version: int = 0
         self.raw: dict | None = None  # latest payload as received, for the /state debug endpoint
@@ -73,6 +78,14 @@ class GameState:
                 self._last_ignored_state = game_state
             return
         self._last_ignored_state = None
+
+        # Spectator / replay feeds nest every player under team2 / team3 instead of describing one hero
+        if _is_spectator_feed(hero):
+            if not self._warned_spectator:
+                logger.info("Ignoring updates: spectator feed (all players, no own hero)")
+                self._warned_spectator = True
+            return
+        self._warned_spectator = False
 
         self.items = parse_items(items) if items else None
         self.abilities = parse_abilities(abilities) if abilities else None
