@@ -248,6 +248,15 @@ function describeTrigger(m) {
 
 const isReminder = (m) => m.type === "periodic" || m.type === "once";
 
+// Can this version show and edit the trigger? A friend on a newer version can have others
+function isKnown(m) {
+  const listed = (events) => events.some((e) => e.event === m.event);
+  if (isReminder(m) || m.type === "hero_buff") return true;
+  if (m.type === "item" || m.type === "blink") return listed(ITEM_EVENTS);
+  if (m.type === "ability") return listed(ABILITY_EVENTS);
+  return GAME_EVENTS.some((e) => e.type === m.type && e.event === m.event);
+}
+
 // Game clock seconds as m:ss; the clock is negative before the horn
 const clock = (sec) => `${sec < 0 ? "-" : ""}${Math.floor(Math.abs(sec) / 60)}:${String(Math.abs(sec) % 60).padStart(2, "0")}`;
 function parseClock(text) {
@@ -1924,6 +1933,8 @@ async function packAction(p, action) {
 const rulesOpen = new Map();
 
 function renderFriend(f) {
+  // Copying a rule this version doesn't know would make every save fail
+  f = { ...f, rules: f.rules.filter((r) => isKnown(r.monitor)) };
   const isPack = f.kind === "pack";
   const fresh = f.rules.filter((r) => !haveRule(r) && !clashingRules(r).length && !brokenRule(r));
   // "Different" = same trigger and same sound files in your rules; volume and odds don't count

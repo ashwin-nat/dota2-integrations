@@ -65,3 +65,29 @@ def test_the_editor_names_each_trigger_like_the_backend():
     script = "\n".join([*parts, f"console.log(JSON.stringify({json.dumps(monitors)}.map(triggerKey)))"])
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == expected
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node to run the editor's code")
+def test_the_editor_hides_friends_rules_it_does_not_know():
+    known = [
+        {"type": "item", "target": "item_bkb", "event": "ITEM_LOST"}, {"type": "blink", "event": "COOLDOWN_READY"},
+        {"type": "midas", "event": "OVERCHARGED"}, _cast("x"),
+        {"type": "map", "event": "PAUSED"}, {"type": "hero", "event": "HERO_KILLED"},
+        {"type": "hero_bool", "field": "aghanims_shard", "value": True, "event": "AGHANIMS_SHARD_TRUE"},
+        {"type": "hero_int", "field": "buyback_cooldown", "event": "BUYBACK_COOLDOWN_RISES"},
+        {"type": "hero_buff", "buff": "a", "event": "STACK_GAINED"},
+        {"type": "periodic", "period": 60}, {"type": "once", "time": 60},
+    ]
+    unknown = [
+        {"type": "from_the_future"}, {"type": "hero", "event": "HERO_TELEPORTED"},
+        {"type": "ability", "target": "x", "event": "COOLDOWN_READY"}, {"type": "item", "target": "x", "event": "X"},
+    ]
+    assert {m["type"] for m in known} == set(MonitorType)
+    source = Path(__file__).parents[1].joinpath("src/config_ui/static/app.js").read_text(encoding="utf-8")
+    parts = [re.search(pattern, source, re.M | re.S).group() for pattern in (
+        r"^const ITEM_EVENTS = .*?^\];$", r"^const ABILITY_EVENTS = .*?^\];$", r"^const GAME_EVENTS = .*?^\];$",
+        r"^const isReminder = .*?;$", r"^function isKnown\(.*?^}$")]
+    script = "\n".join(["const itemImg = () => '';", *parts,
+                        f"console.log(JSON.stringify({json.dumps(known + unknown)}.map(isKnown)))"])
+    out = subprocess.run(["node", "-e", script], capture_output=True, encoding="utf-8", check=True).stdout
+    assert json.loads(out) == [True] * len(known) + [False] * len(unknown)
