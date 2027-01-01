@@ -286,6 +286,18 @@ def test_post_game_chat_is_published_to_append():
     assert match.chat == (ChatLine(None, 3, 11, "glhf"),)  # never saw its clock
 
 
+def test_a_clip_after_post_game_does_not_lose_the_later_chat():
+    # A victory sound plays just after the match is published, then people say "gg"
+    stats = _stats()
+    added = []
+    stats.bus.subscribe(CHAT_ADDED_KEY, lambda e: added.append(e.payload))
+    stats.on_chat(_say("go", OFFSET, clock=0))
+    _finished(stats)
+    stats.on_clip_played(_clip("media/victory.mp3"))
+    stats.on_chat(_say("gg", OFFSET + 2000, clock=1990))
+    assert [a.line.message for a in added] == ["gg"]
+
+
 @pytest.mark.asyncio
 async def test_store_keeps_chat_in_order_and_appends_post_game_chat(tmp_path):
     store = StatsStore(tmp_path / "stats.db")

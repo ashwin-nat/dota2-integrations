@@ -16,6 +16,11 @@ def _is_spectator_feed(hero: dict | None) -> bool:
     return bool(hero) and ("team2" in hero or "team3" in hero)
 
 
+def _team(player: dict | None) -> str | None:
+    """Your team; None when spectating or when the update has no player."""
+    return (player or {}).get("team_name")
+
+
 class GameState:
     def __init__(self, compiled_rules: CompiledRules, bus: EventBus):
         self._warned_spectator = False
@@ -72,6 +77,8 @@ class GameState:
             return
         if game_state == "DOTA_GAMERULES_STATE_POST_GAME":
             self._publish_game_ended(map, data.get("provider") or {})
+            self._update_after_game(map, data.get("player"))
+            return
         if game_state != "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS":
             if game_state != self._last_ignored_state:
                 logger.info(f"Ignoring updates: game state is {game_state}")
@@ -95,7 +102,8 @@ class GameState:
         self._bus.game_time = new_map.game_time
         self._bus.clock_time = new_map.clock_time
         self._bus.match_id = new_map.matchid
-        snap = StateSnapshot(items=self.items, abilities=self.abilities, hero=self.hero, map=self.map)
+        snap = StateSnapshot(items=self.items, abilities=self.abilities, hero=self.hero, map=self.map,
+                             team=_team(data.get("player")))
         prev = self._advance(snap)
         self._log_abilities_once()
         self._compiled_rules.evaluate_all(prev, snap)
@@ -109,6 +117,12 @@ class GameState:
         self._bus.match_id = new_map.matchid
         snap = StateSnapshot(None, None, None, new_map)
         self._compiled_rules.evaluate_before_horn(self._advance(snap), snap)
+
+    def _update_after_game(self, map: dict, player: dict | None) -> None:
+        """Post-game: only the match result is read; items, abilities and timers stopped with the game.
+        The winner usually first shows up here, so the last in-progress update is the previous one."""
+        snap = StateSnapshot(None, None, None, parse_map(map), team=_team(player))
+        self._compiled_rules.evaluate_after_game(self._advance(snap), snap)
 
     def _advance(self, curr: StateSnapshot) -> StateSnapshot | None:
         """Make `curr` the last update and return the one before it, or None if there is none from

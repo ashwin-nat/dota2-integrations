@@ -20,8 +20,8 @@ flowchart LR
         subgraph engine["Rule engine"]
             direction TB
             ingest["ingest task<br/>single writer of state"]
-            state["GameState<br/>StateSnapshot: items, abilities,<br/>hero, map; keeps the last one"]
-            monitors["Monitors<br/>item, ability, midas, map,<br/>hero, periodic, once"]
+            state["GameState<br/>StateSnapshot: items, abilities,<br/>hero, map, team; keeps the last one"]
+            monitors["Monitors<br/>item, ability, midas, map,<br/>match, hero, periodic, once"]
             ingest -->|"update(data)"| state
             state -->|"run(prev, curr)"| monitors
         end

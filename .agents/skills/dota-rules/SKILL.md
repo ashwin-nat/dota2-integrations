@@ -53,6 +53,7 @@ A sound plays once, at the moment the event happens:
 - `ITEM_ACQUIRED` / `ITEM_LOST`: the item is bought / sold, dropped or used up
 - `CHARGED` / `OVERCHARGED`: Midas reaches 1 / 2 charges
 - `HERO_KILLED` / `HERO_RESPAWNED`: death / respawn
+- `match` `MATCH_WON` / `MATCH_LOST`: your team wins / loses, as soon as the winner is known: `{"type": "match", "event": "MATCH_WON"}`. Nothing in demo mode, or if you leave before the end
 - `hero_int` `BUYBACK_COOLDOWN_RISES` ("buyback used"): the frame the buyback is bought: `{"type": "hero_int", "field": "buyback_cooldown"}`
 - `hero_buff` `STACK_GAINED` / `STACK_LOST`: a permanent buff's stacks rise / fall: `{"type": "hero_buff", "buff": "modifier_muerta_supernatural", "event": "STACK_LOST"}`. Some buffs only grow (e.g. `modifier_tidehunter_leviathans_catch_counter`), so `STACK_LOST` never fires for them
 

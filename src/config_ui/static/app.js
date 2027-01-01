@@ -28,6 +28,8 @@ const GAME_EVENTS = [
   { type: "map", event: "NIGHTTIME_STARTED", label: "Night falls", sub: "Every night cycle", glyph: "🌙" },
   { type: "map", event: "PAUSED", label: "Game paused", sub: "Anyone pauses", glyph: "⏸️" },
   { type: "map", event: "UNPAUSED", label: "Game unpaused", sub: "Play resumes", glyph: "▶️" },
+  { type: "match", event: "MATCH_WON", label: "Victory", sub: "Your team wins the match", glyph: "🏆" },
+  { type: "match", event: "MATCH_LOST", label: "Defeat", sub: "Your team loses the match", glyph: "🏳️" },
   { type: "hero", event: "HERO_KILLED", label: "You died", sub: "Your hero is killed", glyph: "💀" },
   { type: "hero", event: "HERO_RESPAWNED", label: "You respawned", sub: "Back from the fountain", glyph: "✨" },
   { type: "hero_bool", event: "AGHANIMS_SCEPTER_TRUE", label: "Aghanim's Scepter", sub: "You get the Scepter upgrade", img: itemImg("ultimate_scepter"), monitor: { field: "aghanims_scepter", value: true } },
@@ -187,7 +189,7 @@ function triggerKey(m) {
   if (m.type === "hero_buff") return `hero_buff:${m.buff}:${m.event ?? "STACK_GAINED"}`;
   if (m.type === "hero_bool") return `hero_bool:${m.field.toUpperCase()}_${m.value === false ? "FALSE" : "TRUE"}`;
   if (m.type === "hero_int") return `hero_int:${m.field.toUpperCase()}_RISES`;
-  if (m.type === "map" || m.type === "hero") return `${m.type}:${m.event}`;
+  if (m.type === "map" || m.type === "match" || m.type === "hero") return `${m.type}:${m.event}`;
   // Blink has its own card but is an item rule on item_blink
   return `${isBlink(m) ? "item" : m.type}:${monitorTarget(m)}:${m.event}`;
 }

@@ -14,6 +14,7 @@ from src.rules.hero_buff_monitor import HeroBuffMonitorConfig
 from src.rules.hero_monitor import HeroBoolMonitorConfig, HeroIntMonitorConfig, HeroMonitorConfig
 from src.rules.item_monitors import BlinkMonitorConfig, ItemMonitorConfig, MidasMonitorConfig
 from src.rules.map_monitor import MapMonitorConfig
+from src.rules.match_monitor import MatchMonitorConfig
 from src.rules.periodic_monitor import OnceMonitorConfig, PeriodicMonitorConfig
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,7 @@ AnyMonitor = Annotated[
         MidasMonitorConfig,
         BlinkMonitorConfig,
         MapMonitorConfig,
+        MatchMonitorConfig,
         HeroMonitorConfig,
         HeroBoolMonitorConfig,
         HeroIntMonitorConfig,

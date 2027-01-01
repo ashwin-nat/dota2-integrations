@@ -32,6 +32,12 @@ class CompiledRules:
             if monitor.runs_before_horn:
                 monitor.run(prev, curr)
 
+    def evaluate_after_game(self, prev: StateSnapshot | None, curr: StateSnapshot) -> None:
+        """Run only the monitors that care about the match's result."""
+        for monitor in self.monitors:
+            if monitor.runs_after_game:
+                monitor.run(prev, curr)
+
     def counts(self) -> dict[str, int]:
         """Number of monitors per monitor type, for the startup log."""
         return dict(Counter(m.type.value for m in self.monitors))

@@ -17,6 +17,7 @@ class MonitorType(StrEnum):
     MIDAS = "midas"
     BLINK = "blink"
     MAP   = "map"
+    MATCH = "match"
     HERO  = "hero"
     HERO_BOOL = "hero_bool"
     HERO_INT = "hero_int"

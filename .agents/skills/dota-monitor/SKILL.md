@@ -15,7 +15,7 @@ From the request and the recording, infer these, and list them as assumptions fo
 
 - What the player experiences, in one sentence: "play a sound when X".
 - The exact moment it fires: which change between two updates counts (e.g. "Midas goes to 2 charges", "the cooldown rises"). Every trigger is a moment; nothing happens when a state ends.
-- Which part of the game data it reads: items, abilities, hero, map. `StateSnapshot` carries exactly these (`items`, `abilities`, `hero`, `map`). The GSI `player` block (kills, gold, …) has a parser in `player.py` that isn't used yet; a monitor that needs it adds a snapshot field and parses it in `GameState.update`.
+- Which part of the game data it reads: items, abilities, hero, map, your team. `StateSnapshot` carries exactly these (`items`, `abilities`, `hero`, `map`, `team`). The GSI `player` block (kills, gold, …) has a parser in `player.py` that isn't used yet; a monitor that needs it adds a snapshot field and parses it in `GameState.update`.
 - Nothing to decide for joining a game mid-way: nothing fires without a previous update, so a state already true on the first update is never announced. For a `LevelMonitor`, say what the true/false signal is and which edge (rising or falling) is the trigger.
 
 Ask a question only when the recording cannot answer it (for example, two plausible readings of "used" and the frames fit both).
@@ -58,6 +58,7 @@ Rules for all of them:
 - Nothing fires when the part you need is missing from either update; the comparison across that gap is lost. The "missing snapshot part" test enforces that nothing fires.
 - For both parts of an update pair use the base's helpers, which return `(None, None)` if either update lacks the part: `prev_items, curr_items = self._items(prev, curr)` (also `_abilities`, `_heroes`, `_maps`).
 - Only set `runs_before_horn = True` if the monitor reads nothing but the map clock (periodic and once). Pre-game frames carry no hero, items or abilities.
+- Only set `runs_after_game = True` if the monitor must see post-game (the match result). Those snapshots carry only `map` and `team`.
 - One monitor instance per rule. Never share state between rules or key anything by target alone.
 
 ## 3. State parsing: do the data shapes already exist?

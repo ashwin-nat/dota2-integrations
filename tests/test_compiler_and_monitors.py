@@ -81,6 +81,8 @@ def test_every_monitor_does_nothing_when_its_snapshot_part_is_missing():
         {"monitor": {"type": "hero_int", "field": "buyback_cooldown"}, "actions": [sound()]},
         {"monitor": {"type": "hero_buff", "buff": "modifier_x", "event": "STACK_LOST"}, "actions": [sound()]},
         {"monitor": {"type": "map", "event": "PAUSED"}, "actions": [sound()]},
+        {"monitor": {"type": "match", "event": "MATCH_WON"}, "actions": [sound()]},
+        {"monitor": {"type": "match", "event": "MATCH_LOST"}, "actions": [sound()]},
     ]
     compiled, bus, probe, _ = _setup(rules)
     assert len(compiled.monitors) == len(rules)

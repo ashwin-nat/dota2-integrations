@@ -1,3 +1,5 @@
+import pytest
+
 from src.rules import compile_rules
 from src.rules.actions import SoundExecutor
 from src.rules.bus import EventBus
@@ -120,7 +122,7 @@ class _Pairs:
     def evaluate_all(self, prev, curr):
         self.seen.append((prev and prev.map.clock_time, curr.map.clock_time))
 
-    evaluate_before_horn = evaluate_all
+    evaluate_before_horn = evaluate_after_game = evaluate_all
 
 
 def test_monitors_get_the_previous_update_of_the_same_match():
@@ -130,11 +132,11 @@ def test_monitors_get_the_previous_update_of_the_same_match():
     _update(state, "PRE_GAME", -2)
     _update(state, "GAME_IN_PROGRESS", 0)            # the horn: the pre-game update is the previous one
     _update(state, "GAME_IN_PROGRESS", 1)
-    _update(state, "POST_GAME", 2)                   # ignored: doesn't become the previous update
-    _update(state, "GAME_IN_PROGRESS", 3)
+    _update(state, "POST_GAME", 2)                   # the last in-progress update is the previous one
+    _update(state, "POST_GAME", 3)
     _update(state, "GAME_IN_PROGRESS", 4, matchid="2")  # a new match has no previous update
     _update(state, "GAME_IN_PROGRESS", 5, matchid="2")
-    assert pairs.seen == [(None, -2), (-2, 0), (0, 1), (1, 3), (None, 4), (4, 5)]
+    assert pairs.seen == [(None, -2), (-2, 0), (0, 1), (1, 2), (2, 3), (None, 4), (4, 5)]
 
 
 def test_day_starts_at_the_horn():
@@ -143,3 +145,47 @@ def test_day_starts_at_the_horn():
     state.update({"map": {**_map("PRE_GAME", -1), "daytime": False}})
     state.update({"map": _map("GAME_IN_PROGRESS", 0)})
     assert probe.count == 1
+
+
+_RESULT_RULES = [{"monitor": {"type": "match", "event": e}, "actions": [sound()]} for e in ("MATCH_WON", "MATCH_LOST")]
+
+
+def _result_update(state, game_state, winner, team, clock=100, matchid="1"):
+    player = {"team_name": team} if team else {}
+    state.update({"map": {**_map(game_state, clock, matchid), "win_team": winner}, "player": player})
+
+
+# From real matches: the winner usually shows up with post-game, sometimes on the last in-progress update(s)
+@pytest.mark.parametrize("winner_first_in", ["POST_GAME", "GAME_IN_PROGRESS"])
+@pytest.mark.parametrize("team, winner, key", [
+    ("radiant", "radiant", "match:MATCH_WON"), ("dire", "dire", "match:MATCH_WON"),
+    ("radiant", "dire", "match:MATCH_LOST"), ("dire", "radiant", "match:MATCH_LOST"),
+])
+def test_the_match_result_fires_once(team, winner, key, winner_first_in):
+    state, probe = _state(_RESULT_RULES)
+    _result_update(state, "GAME_IN_PROGRESS", "none", team)
+    _result_update(state, "GAME_IN_PROGRESS", "none", team)
+    assert probe.count == 0
+    _result_update(state, winner_first_in, winner, team)
+    for _ in range(3):
+        _result_update(state, "POST_GAME", winner, team)
+    assert probe.keys == [key]
+    _result_update(state, "GAME_IN_PROGRESS", "none", team, matchid="2")  # the next match
+    _result_update(state, "POST_GAME", winner, team, matchid="2")
+    assert probe.keys == [key, key]
+
+
+def test_no_match_result_without_a_team_or_a_previous_update():
+    state, probe = _state(_RESULT_RULES)
+    _result_update(state, "GAME_IN_PROGRESS", "none", None)  # spectating
+    _result_update(state, "POST_GAME", "dire", None)
+    _result_update(state, "POST_GAME", "dire", "radiant", matchid="2")  # app started on the end screen
+    _result_update(state, "POST_GAME", "dire", "radiant", matchid="2")
+    assert probe.count == 0
+
+
+def test_timers_do_not_run_after_the_game():
+    state, probe = _state([{"monitor": {"type": "once", "time": 101}, "actions": [sound()]}])
+    _update(state, "GAME_IN_PROGRESS", 100)
+    _update(state, "POST_GAME", 101)
+    assert probe.count == 0

@@ -154,6 +154,8 @@ class UseStats:
         """Add one to (kind, name) in the event's match."""
         if event.match_id is None or event.match_id == DEMO_MATCH_ID:
             return
+        if self._finished is not None and self._finished.matchid == event.match_id:
+            return  # already published (a victory sound); a new _Match here would lose its post-game chat
         match = self._match_for(event)
         match.hero = hero or match.hero
         match.uses[kind, name] += 1

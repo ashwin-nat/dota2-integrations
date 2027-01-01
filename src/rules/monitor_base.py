@@ -27,6 +27,7 @@ class StateSnapshot:
     abilities: Abilities | None
     hero: HeroState | None
     map: MapState | None
+    team: str | None = None  # your team, "radiant" or "dire"; None when spectating
 
 
 class EdgeMonitor(ABC):
@@ -41,6 +42,8 @@ class EdgeMonitor(ABC):
     type: MonitorType  # set by MonitorConfig.build; used for logs and the startup counts
     # Also run during pre-game (clock -1:30 to the horn). Only monitors that read just the map clock.
     runs_before_horn: bool = False
+    # Also run during post-game, whose snapshots carry only the map and your team.
+    runs_after_game: bool = False
 
     def __init__(self, rule: Rule, bus: EventBus) -> None:
         self._event_key = rule.monitor.event_key  # the bus key this monitor publishes under
