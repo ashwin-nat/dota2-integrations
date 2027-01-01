@@ -2364,10 +2364,8 @@ function addClipVariant(clips) {
 }
 
 
-// If the trigger already plays a sound, "Sound" adds a variant to that action instead of a second one
-const addSoundButton = (add, existing) => h("button", { class: "btn btn-sm", disabled: !S.media[0],
-  title: existing ? "Add another sound to this one as a variant" : "Play a sound",
-  onclick: () => existing ? add(null, () => addClipVariant(existing.clips)) : add({ type: "play_sound", enabled: true, clips: [{ file: S.media[0].file, probability: 100, volume: 50 }] }) }, icon("sound"), existing ? "Sound (variant)" : "Sound");
+const addSoundButton = (add) => h("button", { class: "btn btn-sm", disabled: !S.media[0], title: "Play a sound",
+  onclick: () => add({ type: "play_sound", enabled: true, clips: [{ file: S.media[0].file, probability: 100, volume: 50 }] }) }, icon("sound"), "Sound");
 
 // The schedule a reminder had before Repeats was flipped, so flipping it back restores it (keyed by the rule)
 const otherSchedule = new WeakMap();
@@ -2434,8 +2432,7 @@ function renderEventBody(ev) {
   const actions = rules.flatMap((r) => r.actions.map((a) => ({ rule: r, action: a })));
   const changed = () => { markDirty(); render(); };
 
-  const existing = (type) => actions.map((x) => x.action).find((a) => a.type === type);
-  const add = (action, mutate) => { if (mutate) mutate(); else (ev.rule || ensureRule(monitor)).actions.push(action); changed(); };
+  const add = (action) => { (ev.rule || ensureRule(monitor)).actions.push(action); changed(); };
   const what = ev.rule ? "reminder" : rules.length > 1 ? `${rules.length} rules` : "rule";
   // Only rules change here and nothing is final until Save, so no confirm box
   const removeRules = () => {
@@ -2451,8 +2448,8 @@ function renderEventBody(ev) {
   return h("div", { class: "event-body" },
     h("p", { class: "event-desc" }, ev.desc),
     actions.length ? actions.map(({ rule, action }) => renderAction(rule, action, monitor, changed)) : h("p", { class: "hint" }, "Nothing happens yet. Add a sound:"),
-    h("div", { class: "add-row" },
-      addSoundButton(add, existing("play_sound"))),
+    // Once there is a sound, its card's "Variant" button adds more
+    actions.length ? null : h("div", { class: "add-row" }, addSoundButton(add)),
     rules.length ? h("button", { class: "btn btn-sm btn-delete", onclick: removeRules }, icon("trash"), `Delete ${what}`) : null,
   );
 }
